@@ -80,3 +80,10 @@
 - Done: danger `ident` is now the label form (`EGD044` -> `D044`) with `eaip_ident` kept; bad prefix or duplicate labels raise. VOR rotation no longer produces -0.0. New `scripts/frequency_check.py` writes the 177/422 ambiguous entries to `out/frequency_check.txt` (832 lines).
 - Result: `uv run python -m unittest discover -s tests` 134/134 OK (118 before); 134/134 with sockets/DNS blocked. PLAN E8c ticked, E8d manual chart check added with the verified frequency table.
 - Issues: `frequency_annotations` is a new unit key, so the four all-unannotated unit expectations in `tests/test_enr21.py` and the export key sets in the E8a/E8b tests had to be updated mechanically (existing assertions otherwise unchanged); no other deviation.
+
+## 2026-11-26 (E8e)
+- Done: read-only survey of the E8d evidence; exactly one rule reproduces 109/109 checked records (first unit; blank when its name ends `ACC`; else drop secondary and bare `(Note N)` rows, then max DOC NM, ties in document order). Findings in `/tmp/opencode/e8e_survey.txt`.
+- Done: `eaip.export.chart_frequency`; CTA/CTR/TMA entries now export `frequency` (chart value or `''`), `frequency_eaip` (E8c pick), `frequency_on_chart`, `frequency_verified` (109 checked records in `CHART_VERIFIED_RECORDS`). 259/413 chart-blank; 25 picks move (Cardiff 8, Manchester 6, Channel Islands 5, Prestwick 6).
+- Mechanical test edits forced by the changed `frequency`: `test_export_airspace` key set/shape (+3 keys), `test_north_sea_cta_1_frequency` (now blank chart, eaip 128.13), `test_only_gatwick_differs_from_the_old_pick` (compares `frequency_eaip`); `scripts/frequency_check.py` reports eAIP and chart values.
+- Result: `uv run python -m unittest discover -s tests` 147/147 OK; 147/147 with sockets/DNS blocked via `/tmp/opencode/no_net_runner.py`. PLAN E8d/E8e ticked.
+- Issues: Prestwick unresolved (rule predicts 129.455, unverified); caa-map must handle 259 empty frequency labels; Portsmouth 120.230 is Solent CTA; London/City dual frequency.

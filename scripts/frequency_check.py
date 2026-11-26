@@ -64,10 +64,10 @@ def frequency_report(html: str) -> str:
         entry = ambiguous[name]
         lines.append(name)
         lines.append(
-            f'  picked: {entry["frequency"]}  '
-            f'"{entry["frequency_annotation"]}"')
+            f'  eAIP pick: {entry["frequency_eaip"]}  '
+            f'chart: {entry["frequency"] or "none"}')
         for value, callsign, annotation in _record_frequencies(by_name[name]):
-            if value == entry['frequency']:
+            if value == entry['frequency_eaip']:
                 continue
             lines.append(f'  other:  {value}  {callsign}  "{annotation}"')
         lines.append('')

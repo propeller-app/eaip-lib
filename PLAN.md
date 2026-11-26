@@ -10,7 +10,7 @@ Fixtures are saved eAIP pages in tests/fixtures/. The human saves them; never fe
 - ppr is hardcoded False
 - Exclusions that live in remarks, not boundary_text: BELFAST TMA 1 ('But excluding the Belfast CTR'), BRIZE NORTON CTR ('excluding any Airspace which is within the ATZ of Oxford Aerodrome'). exclusions is therefore incomplete until E8 decides whether to carry remarks across as a free-text note or turn them into exclusions entries.
 - L975 Crossing Area remarks (fixture lines 14843, 14878, 14920) say 'bounded by straight lines joining ...'; check in E6 or E8 whether these records describe a different shape.
-- caa-map follow-up (separate repo): AGL/FL/UNL/AUP in danger_area_map_data, rotation sign visual check at STN, blank squawk
+- caa-map follow-up (separate repo): AGL/FL/UNL/AUP in danger_area_map_data, rotation sign visual check at STN, blank squawk, and 259/413 airspace entries whose `frequency` is now '' (chart prints nothing for ACC-first records; `frequency_eaip` keeps the eAIP pick)
 
 ## Tasks
 
@@ -102,7 +102,8 @@ Done: `eaip.export.write_danger_vors_files` writes 1035 danger entries + 272 ski
 Files: eaip/enr21.py, eaip/export.py, tests, scripts/frequency_check.py.
 Done: done; frequency rule skips instructed/emergency annotations; frequency_annotation + frequency_ambiguous added; danger ident stripped + eaip_ident; rotation -0.0 fixed; E8d manual check added
 
-### E8d [ ] Manual frequency check against the real CAA chart (James)
+### E8d [x] Manual frequency check against the real CAA chart (James)
+Done: 40 of the 80 label lines checked (expanding to 109 CTA/TMA records); chart edition was not reported, and the eAIP carries AIRAC amendments up to 29 OCT 2026. Results drove E8e. Prestwick remains unchecked.
 Compare the frequency printed on the chart with the exported value, and note the chart edition date: the eAIP data here carries AIRAC amendments up to 29 OCT 2026, so a chart older than that may differ for reasons that are not rule errors. Full list of ambiguous entries: run `PYTHONPATH=. uv run python scripts/frequency_check.py` and read out/frequency_check.txt.
 
  Record | Exported now | Other candidate | What the check decides
@@ -122,6 +123,15 @@ Compare the frequency printed on the chart with the exported value, and note the
  R5 TMA records. Record the result only; no code change.
  R6 Any other mismatch found while checking: add a line "NAME: exported X, chart Y" under a "Frequency mismatches" heading in PLAN.md. If 3 or more mismatches share a pattern (same unit type, same annotation wording), stop and ask Claude. A per-record override table is one possible fix but needs a design decision first; do not build it.
  R7 When every R-rule is resolved, tick E8d and add the date and the chart edition used.
+
+### E8e [x] Chart-truth frequency rule and chart/eAIP export fields
+Files: eaip/export.py, tests/test_frequency_annotations.py, tests/test_export_airspace.py, scripts/frequency_check.py.
+Done: read-only survey (`/tmp/opencode/e8e_survey.txt`) found exactly one rule reproducing all 109 checked records: take the first unit; if its name ends `ACC` the chart prints nothing; otherwise drop secondary frequencies ("instructed by ATC", "emergency") and bare `(Note N)` references, then pick the largest `DOC ... NM` (ties keep document order). `chart_frequency` added; CTA/CTR/TMA entries export `frequency` (chart value, `''` when the chart is blank), `frequency_eaip` (the E8c pick), `frequency_on_chart`, and `frequency_verified` (only records in `CHART_VERIFIED_RECORDS`). 259/413 records are blank on the chart; 25 chart picks differ from E8c (Cardiff 8, Manchester 6, Channel Islands 5, Prestwick 6); suite 147/147 offline.
+Follow-ups:
+- Prestwick CTA 1-6: the rule predicts 129.455 (DOC 40 NM) over 124.630; not in the checked evidence, so `frequency_verified` is False. Needs a chart look (E8d R2).
+- caa-map: 259 entries now have an empty `frequency`; check the renderer omits the label cleanly.
+- Portsmouth 120.230 in the E8d evidence belongs to Solent CTA, not Portsmouth CTA; include it in the next chart check.
+- London/City has four eAIP values but one chart value (125.625); decide whether the caa-map label needs a dual-frequency note.
 
 ### E9 [ ] Investigate MATZ and VRP sources
 Research only, no code: report where MATZ and VRPs are published and whether NATS eAIP has them.

@@ -12,6 +12,7 @@ from eaip.export import export_airspaces, write_airspace_files
 FIXTURE = pathlib.Path(__file__).parent / 'fixtures' / 'EG-ENR-2.1.html'
 KEYS = {
     'name', 'upper_limit', 'lower_limit', '_class', 'frequency',
+    'frequency_eaip', 'frequency_on_chart', 'frequency_verified',
     'frequency_annotation', 'frequency_ambiguous', 'squawk', 'boundary',
     'band_index', 'frequencies', 'exclusions', 'source',
 }
@@ -79,6 +80,12 @@ class TestExportAirspaces(unittest.TestCase):
             self.assertIn(entry['_class'], 'ABCDEFG')
             self.assertTrue(entry['frequency'] == ''
                             or isinstance(entry['frequency'], float))
+            self.assertTrue(entry['frequency_eaip'] == ''
+                            or isinstance(entry['frequency_eaip'], float))
+            self.assertIsInstance(entry['frequency_on_chart'], bool)
+            self.assertIsInstance(entry['frequency_verified'], bool)
+            self.assertIs(entry['frequency_on_chart'],
+                          entry['frequency'] != '')
             self.assertIsInstance(entry['frequency_annotation'], str)
             self.assertIsInstance(entry['frequency_ambiguous'], bool)
             self.assertEqual(entry['squawk'], '')

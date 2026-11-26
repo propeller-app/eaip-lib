@@ -161,10 +161,15 @@ class TestAirspaceFrequencyExport(unittest.TestCase):
         self.assertIs(entry['frequency_ambiguous'], False)
 
     def test_north_sea_cta_1_frequency(self):
-        # 128.130 with "(Note 1)".
+        # 128.130 with "(Note 1)" in the eAIP. The chart does not print an
+        # area-control frequency, so `frequency` is blank; the E8c pick stays
+        # in `frequency_eaip`. North Sea CTA 1 was not in the checked evidence.
         entry = self.entry('ctas', 'NORTH SEA CTA 1')
-        self.assertEqual(entry['frequency'], 128.13)
-        self.assertEqual(entry['frequency_annotation'], '(Note 1)')
+        self.assertEqual(entry['frequency'], '')
+        self.assertEqual(entry['frequency_eaip'], 128.13)
+        self.assertEqual(entry['frequency_annotation'], '')
+        self.assertIs(entry['frequency_on_chart'], False)
+        self.assertIs(entry['frequency_verified'], False)
         self.assertIs(entry['frequency_ambiguous'], False)
 
     def test_brize_norton_ctr_frequency(self):
@@ -209,12 +214,12 @@ class TestAirspaceFrequencyExport(unittest.TestCase):
         for entry in self.entries:
             units = by_name[entry['name']]['units']
             old = _value(units[0]['frequencies'][0])
-            if entry['frequency'] != old:
+            if entry['frequency_eaip'] != old:
                 differing.add(entry['name'])
         self.assertEqual(differing, {'LONDON GATWICK CTA'})
         gatwick = self.entry('ctas', 'LONDON GATWICK CTA')
-        self.assertEqual(gatwick['frequency'], 126.825)
-        self.assertNotEqual(gatwick['frequency'], 118.950)
+        self.assertEqual(gatwick['frequency_eaip'], 126.825)
+        self.assertNotEqual(gatwick['frequency_eaip'], 118.950)
 
 
 class TestDangerIdentExport(unittest.TestCase):
@@ -293,6 +298,178 @@ class TestFrequencyCheckScript(unittest.TestCase):
         self.assertTrue(text)
         self.assertIn('BRIZE NORTON CTR', text)
         self.assertNotIn('LONDON GATWICK CTA', text)
+
+
+# ---------------------------------------------------------------------------
+# Part C: chart-truth frequency rule (E8e).
+# ---------------------------------------------------------------------------
+
+from eaip.export import (CHART_VERIFIED_RECORDS, chart_frequency,
+                         export_airspaces)
+
+# James/E8d: the 40 CAA 1:500 000 chart label lines checked by hand. Each
+# record name maps to (kind, chart value):
+#   "match"  - chart agrees with the E8c export,
+#   "differ" - chart prints the given MHz instead,
+#   "none"   - chart prints no frequency.
+# Series are expanded to the records they label. This is the only copy of the
+# evidence; eaip/export.py holds just the checked record names.
+CHART_EVIDENCE = {}
+
+
+def _series(prefix, numbers, kind, value):
+    for number in numbers:
+        CHART_EVIDENCE[f'{prefix} {number}'] = (kind, value)
+
+
+CHART_EVIDENCE['LONDON GATWICK CTA'] = ('match', 126.825)
+CHART_EVIDENCE['BRIZE NORTON CTR'] = ('match', 119.005)
+CHART_EVIDENCE['LONDON/CITY CTA'] = ('match', 125.625)
+_series('BIRMINGHAM CTA', range(1, 11), 'match', 123.980)
+_series('LONDON LUTON CTA', range(1, 10), 'match', 129.550)
+_series('BRISTOL CTA', range(1, 9), 'match', 125.655)
+_series('FARNBOROUGH CTA', range(1, 8), 'match', 133.440)
+_series('FARNBOROUGH CTA', range(8, 10), 'match', 125.250)
+_series('LONDON STANSTED CTA', range(1, 5), 'match', 120.625)
+
+_series('CARDIFF CTA', range(1, 9), 'differ', 119.155)
+_series('MANCHESTER CTA', range(1, 7), 'differ', 118.580)
+for _name in ('CHANNEL ISLANDS CTA 1 NORTH', 'CHANNEL ISLANDS CTA 1 SOUTH',
+              'CHANNEL ISLANDS CTA 2', 'CHANNEL ISLANDS TMA NORTH',
+              'CHANNEL ISLANDS TMA SOUTH'):
+    CHART_EVIDENCE[_name] = ('differ', 125.205)
+
+_series('BERRY HEAD CTA', (1, 2, 8), 'none', None)
+_series('COTSWOLD CTA', (1, 3, 8, 9, 11, 12, 13), 'none', None)
+_series('SEVERN CTA', (1, 2), 'none', None)
+_series('DAVENTRY CTA', (1, 2, 3, 9, 10, 12, 18, 19, 21, 25), 'none', None)
+_series('CLACTON CTA', (5, 10, 11), 'none', None)
+_series('WORTHING CTA', (1, 2, 3, 4, 5, 7), 'none', None)
+CHART_EVIDENCE['MIDLANDS CTA'] = ('none', None)
+_series('PORTSMOUTH CTA', (1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 16, 17, 18),
+        'none', None)
+_series('STRUMBLE CTA', (3, 4), 'none', None)
+
+
+class TestChartFrequencyRule(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.records = parse_enr21(FIXTURE.read_text(encoding='utf-8'))
+        cls.by_name = {record['name']: record for record in cls.records}
+
+    def test_evidence_names_exist(self):
+        missing = sorted(set(CHART_EVIDENCE) - set(self.by_name))
+        self.assertEqual(missing, [])
+
+    def test_verified_set_is_the_checked_evidence(self):
+        self.assertEqual(CHART_VERIFIED_RECORDS, frozenset(CHART_EVIDENCE))
+
+    def test_rule_reproduces_every_checked_line(self):
+        failures = []
+        for name, (kind, chart) in CHART_EVIDENCE.items():
+            value, _ = chart_frequency(self.by_name[name])
+            expected = None if kind == 'none' else chart
+            if value != expected:
+                failures.append((name, kind, expected, value))
+        self.assertEqual(
+            len(CHART_EVIDENCE), 109,
+            'the checked series must expand to 109 records')
+        self.assertEqual(failures, [])
+
+    def test_first_area_control_unit_means_blank(self):
+        for name in ('BERRY HEAD CTA 1', 'DAVENTRY CTA 1', 'WORTHING CTA 1',
+                     'NORTH SEA CTA 1'):
+            self.assertEqual(chart_frequency(self.by_name[name]), (None, ''),
+                             name)
+
+    def test_widest_doc_wins(self):
+        self.assertEqual(chart_frequency(self.by_name['CARDIFF CTA 1'])[0],
+                         119.155)
+        self.assertEqual(chart_frequency(self.by_name['MANCHESTER CTA 1'])[0],
+                         118.580)
+
+    def test_ties_and_missing_doc_keep_document_order(self):
+        # Birmingham CTA 1 has three DOC 40 NM frequencies; CTA 10 has no DOC.
+        self.assertEqual(chart_frequency(self.by_name['BIRMINGHAM CTA 1'])[0],
+                         123.980)
+        self.assertEqual(chart_frequency(self.by_name['BIRMINGHAM CTA 10'])[0],
+                         123.980)
+
+    def test_bare_note_frequency_is_conditional(self):
+        # JERSEY APP 120.455 "(Note 1)" is the communications-failure channel;
+        # Note 1 names 125.205 as the primary.
+        self.assertEqual(
+            chart_frequency(self.by_name['CHANNEL ISLANDS CTA 2']),
+            (125.205, ''))
+
+    def test_rule_is_not_name_specific(self):
+        synthetic = {
+            'name': 'SYNTHETIC CTA',
+            'units': [
+                {'name': 'TEST ACC', 'callsign': 'TEST CONTROL',
+                 'frequencies': ['100.000'],
+                 'frequency_annotations': [None]},
+                {'name': 'TEST APP', 'callsign': 'TEST RADAR',
+                 'frequencies': ['120.000', '130.000'],
+                 'frequency_annotations': ['DOC 20 NM', 'DOC 50 NM']},
+            ],
+        }
+        self.assertEqual(chart_frequency(synthetic), (None, ''))
+        synthetic['units'].reverse()
+        self.assertEqual(chart_frequency(synthetic), (130.0, 'DOC 50 NM'))
+
+
+class TestChartFrequencyExport(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.records = parse_enr21(FIXTURE.read_text(encoding='utf-8'))
+        boundaries, failed = parse_boundaries(cls.records)
+        if failed:
+            raise AssertionError(f'boundaries failed: {failed}')
+        cls.exported = export_airspaces(cls.records, boundaries)
+        cls.entries = (cls.exported['ctas'] + cls.exported['ctrs']
+                       + cls.exported['tma'])
+
+    def entry(self, collection, name):
+        return next(entry for entry in self.exported[collection]
+                    if entry['name'] == name)
+
+    def test_chart_and_eaip_values_are_both_exported(self):
+        entry = self.entry('ctas', 'CARDIFF CTA 1')
+        self.assertEqual(entry['frequency'], 119.155)
+        self.assertEqual(entry['frequency_eaip'], 125.855)
+        self.assertIs(entry['frequency_on_chart'], True)
+        self.assertIs(entry['frequency_verified'], True)
+
+    def test_checked_blank_entry(self):
+        entry = self.entry('ctas', 'BERRY HEAD CTA 1')
+        self.assertEqual(entry['frequency'], '')
+        self.assertEqual(entry['frequency_annotation'], '')
+        self.assertEqual(entry['frequency_eaip'], 134.755)
+        self.assertIs(entry['frequency_on_chart'], False)
+        self.assertIs(entry['frequency_verified'], True)
+
+    def test_unchecked_entry_uses_the_rule_but_is_not_verified(self):
+        entry = self.entry('ctas', 'PRESTWICK CTA 1')
+        self.assertEqual(entry['frequency'], 129.455)
+        self.assertEqual(entry['frequency_eaip'], 124.630)
+        self.assertIs(entry['frequency_on_chart'], True)
+        self.assertIs(entry['frequency_verified'], False)
+
+    def test_every_entry_agrees_with_the_rule(self):
+        records = {record['name']: record for record in self.records}
+        for entry in self.entries:
+            value, annotation = chart_frequency(records[entry['name']])
+            expected = '' if value is None else value
+            self.assertEqual(entry['frequency'], expected, entry['name'])
+            self.assertEqual(entry['frequency_on_chart'], value is not None,
+                             entry['name'])
+            self.assertEqual(entry['frequency_annotation'], annotation,
+                             entry['name'])
+            self.assertIs(entry['frequency_verified'],
+                          entry['name'] in CHART_VERIFIED_RECORDS)
 
 
 if __name__ == '__main__':

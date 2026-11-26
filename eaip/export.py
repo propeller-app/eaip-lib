@@ -16,8 +16,38 @@ _FILES = (('ctas', 'ctas.json'), ('ctrs', 'ctrs.json'),
           ('tma', 'tma.json'), ('skipped', 'skipped_airspaces.json'))
 _FL_RE = re.compile(r'^FL\s+(\d+)$')
 _FREQUENCY_RE = re.compile(r'^(\d+(?:\.\d+)?)\s*(?:MHz)?$')
+_DOC_RE = re.compile(r'\bDOC\s+(\d+(?:\.\d+)?)\s*NM', re.IGNORECASE)
+_BARE_NOTE_RE = re.compile(r'^\(?\s*Note\s+\d+\s*\)?\.?$', re.IGNORECASE)
 _CLASS_RE = re.compile(r'^[A-G]$')
 _SKIPPED_REASON = 'FIR/UIR/OCA or no CTA/CTR/TMA keyword'
+
+# Records whose chart frequency James checked against the CAA 1:500 000 chart
+# (E8d). The chart values and MATCH/DIFFER/NONE kinds live in
+# tests/test_frequency_annotations.py; that test asserts this set equals the
+# checked evidence, so the two cannot drift. Records outside the set still get
+# the rule's frequency, but ``frequency_verified`` stays False.
+CHART_VERIFIED_RECORDS = frozenset(
+    ['LONDON GATWICK CTA', 'BRIZE NORTON CTR', 'LONDON/CITY CTA']
+    + [f'BIRMINGHAM CTA {n}' for n in range(1, 11)]
+    + [f'LONDON LUTON CTA {n}' for n in range(1, 10)]
+    + [f'BRISTOL CTA {n}' for n in range(1, 9)]
+    + [f'FARNBOROUGH CTA {n}' for n in range(1, 10)]
+    + [f'LONDON STANSTED CTA {n}' for n in range(1, 5)]
+    + [f'CARDIFF CTA {n}' for n in range(1, 9)]
+    + [f'MANCHESTER CTA {n}' for n in range(1, 7)]
+    + ['CHANNEL ISLANDS CTA 1 NORTH', 'CHANNEL ISLANDS CTA 1 SOUTH',
+       'CHANNEL ISLANDS CTA 2', 'CHANNEL ISLANDS TMA NORTH',
+       'CHANNEL ISLANDS TMA SOUTH']
+    + [f'BERRY HEAD CTA {n}' for n in (1, 2, 8)]
+    + [f'COTSWOLD CTA {n}' for n in (1, 3, 8, 9, 11, 12, 13)]
+    + [f'SEVERN CTA {n}' for n in (1, 2)]
+    + [f'DAVENTRY CTA {n}' for n in (1, 2, 3, 9, 10, 12, 18, 19, 21, 25)]
+    + [f'CLACTON CTA {n}' for n in (5, 10, 11)]
+    + [f'WORTHING CTA {n}' for n in (1, 2, 3, 4, 5, 7)]
+    + ['MIDLANDS CTA']
+    + [f'PORTSMOUTH CTA {n}'
+       for n in (1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 16, 17, 18)]
+    + [f'STRUMBLE CTA {n}' for n in (3, 4)])
 
 
 def _route(name: str) -> typing.Optional[str]:
@@ -105,6 +135,21 @@ def _is_secondary_frequency(annotation: typing.Optional[str]) -> bool:
     return any(marker in text for marker in SECONDARY_FREQUENCY_MARKERS)
 
 
+def _is_note_reference(annotation: typing.Optional[str]) -> bool:
+    """
+    True for an annotation that is only a note reference, such as ``(Note 1)``.
+    """
+    return _BARE_NOTE_RE.match((annotation or '').strip()) is not None
+
+
+def _doc_nm(annotation: typing.Optional[str]) -> float:
+    """
+    The DOC range in nautical miles from an annotation, or ``0.0``.
+    """
+    match = _DOC_RE.search(annotation or '')
+    return float(match.group(1)) if match is not None else 0.0
+
+
 def _unit_frequencies(record: typing.Mapping[str, typing.Any],
                       unit: typing.Mapping[str, typing.Any]
                       ) -> typing.List[typing.Tuple[str, typing.Optional[str]]]:
@@ -167,6 +212,52 @@ def select_frequency(
     return picked[0], picked[1], len(non_secondary) > 1
 
 
+def chart_frequency(
+        record: typing.Mapping[str, typing.Any]
+) -> typing.Tuple[typing.Optional[float], str]:
+    """
+    The frequency the CAA 1:500 000 chart prints for an ENR-2.1 record.
+
+    Derived from James's E8d chart check (109 records reproduce) and applied to
+    every record:
+
+    * Only the first unit counts. If its name ends with ``ACC`` the chart
+      prints nothing, because area-control frequencies are not chart labels.
+    * Within that unit, secondary frequencies (see
+      :data:`SECONDARY_FREQUENCY_MARKERS`) and bare note references such as
+      ``(Note 1)`` are skipped; a note-only row is a conditional or backup
+      channel.
+    * The remaining frequency with the largest ``DOC ... NM`` coverage wins;
+      ties keep document order. With no DOC annotation the first candidate
+      wins.
+
+    :return: ``(MHz float or None, annotation_or_"")``. ``None`` means the
+        chart prints no frequency for the record.
+    """
+    units = record.get('units') or []
+    if not units:
+        return None, ''
+
+    unit = units[0]
+    if (unit.get('name') or '').strip().upper().endswith(' ACC'):
+        return None, ''
+
+    candidates = [
+        (text, annotation)
+        for text, annotation in _unit_frequencies(record, unit)
+        if not _is_secondary_frequency(annotation)
+        and not _is_note_reference(annotation)
+    ]
+    if not candidates:
+        return None, ''
+
+    widest = max(_doc_nm(annotation) for _, annotation in candidates)
+    for text, annotation in candidates:
+        if _doc_nm(annotation) == widest:
+            return _parse_frequency(text, record['name']), annotation or ''
+    return None, ''
+
+
 def _boundary(record: typing.Mapping[str, typing.Any],
               boundaries: typing.Mapping[str, typing.Mapping[str, typing.Any]]
               ) -> typing.Tuple[typing.List[dict], typing.List[str]]:
@@ -197,16 +288,21 @@ def export_airspaces(
     than one keyword.
 
     Entry keys are always ``name``, ``upper_limit``, ``lower_limit``,
-    ``_class``, ``frequency``, ``frequency_annotation``,
+    ``_class``, ``frequency``, ``frequency_eaip``, ``frequency_on_chart``,
+    ``frequency_verified``, ``frequency_annotation``,
     ``frequency_ambiguous``, ``squawk``, ``boundary``, ``band_index``,
-    ``frequencies``, ``exclusions`` and ``source``. ``frequency`` is a MHz
-    float or ``''``; ``frequency_annotation`` is the chosen frequency's
-    annotation (``''`` when none); ``frequency_ambiguous`` is True when the
-    record has more than one distinct non-secondary frequency;
-    ``frequencies`` is every distinct MHz float in document order; ``squawk``
-    is always ``''`` because ENR-2.1 has no machine-readable squawk. Boundary
-    points are WGS84 decimal degrees and the ring is closed (first point
-    equals last).
+    ``frequencies``, ``exclusions`` and ``source``. ``frequency`` is the
+    chart value from :func:`chart_frequency` as a MHz float, or ``''`` when
+    the chart prints nothing; ``frequency_eaip`` is the E8c pick from
+    :func:`select_frequency`; ``frequency_on_chart`` says whether the rule
+    prints a value; ``frequency_verified`` is True only for records in
+    :data:`CHART_VERIFIED_RECORDS` that James checked by hand;
+    ``frequency_annotation`` is the chart frequency's annotation (``''``
+    when none); ``frequency_ambiguous`` is True when the record has more than
+    one distinct non-secondary frequency; ``frequencies`` is every distinct
+    MHz float in document order; ``squawk`` is always ``''`` because ENR-2.1
+    has no machine-readable squawk. Boundary points are WGS84 decimal degrees
+    and the ring is closed (first point equals last).
 
     :param records: Records from :func:`eaip.enr21.parse_enr21`.
     :param boundaries: The parsed mapping from
@@ -226,10 +322,11 @@ def export_airspaces(
             continue
 
         frequencies = _frequencies(record)
-        frequency_text, frequency_annotation, frequency_ambiguous = (
-            select_frequency(record))
-        frequency = (_parse_frequency(frequency_text, name)
-                     if frequency_text else '')
+        frequency_text, _, frequency_ambiguous = select_frequency(record)
+        frequency_eaip = (_parse_frequency(frequency_text, name)
+                          if frequency_text else '')
+        chart_value, chart_annotation = chart_frequency(record)
+        frequency = '' if chart_value is None else chart_value
         points, exclusions = _boundary(record, boundaries)
 
         for index, band in enumerate(record['bands']):
@@ -239,7 +336,10 @@ def export_airspaces(
                 'lower_limit': _normalise_limit(band.get('lower'), name),
                 '_class': _class(band.get('class'), name),
                 'frequency': frequency,
-                'frequency_annotation': frequency_annotation,
+                'frequency_eaip': frequency_eaip,
+                'frequency_on_chart': chart_value is not None,
+                'frequency_verified': name in CHART_VERIFIED_RECORDS,
+                'frequency_annotation': chart_annotation,
                 'frequency_ambiguous': frequency_ambiguous,
                 'squawk': '',
                 'boundary': [dict(point) for point in points],
