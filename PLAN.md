@@ -127,6 +127,7 @@ Compare the frequency printed on the chart with the exported value, and note the
 ### E8e [x] Chart-truth frequency rule and chart/eAIP export fields
 Files: eaip/export.py, tests/test_frequency_annotations.py, tests/test_export_airspace.py, scripts/frequency_check.py.
 Done: read-only survey (`/tmp/opencode/e8e_survey.txt`) found exactly one rule reproducing all 109 checked records: take the first unit; if its name ends `ACC` the chart prints nothing; otherwise drop secondary frequencies ("instructed by ATC", "emergency") and bare `(Note N)` references, then pick the largest `DOC ... NM` (ties keep document order). `chart_frequency` added; CTA/CTR/TMA entries export `frequency` (chart value, `''` when the chart is blank), `frequency_eaip` (the E8c pick), `frequency_on_chart`, and `frequency_verified` (only records in `CHART_VERIFIED_RECORDS`). 259/413 records are blank on the chart; 25 chart picks differ from E8c (Cardiff 8, Manchester 6, Channel Islands 5, Prestwick 6); suite 147/147 offline.
+Run: `PYTHONPATH=. uv run python scripts/export_all.py` regenerates every `out/` JSON from the saved fixtures, offline (`scripts/export_all.py`, smoke-tested by `tests/test_export_all.py`).
 Follow-ups:
 - Prestwick CTA 1-6: the rule predicts 129.455 (DOC 40 NM) over 124.630; not in the checked evidence, so `frequency_verified` is False. Needs a chart look (E8d R2).
 - caa-map: 259 entries now have an empty `frequency`; check the renderer omits the label cleanly.

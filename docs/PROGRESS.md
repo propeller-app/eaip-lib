@@ -87,3 +87,4 @@
 - Mechanical test edits forced by the changed `frequency`: `test_export_airspace` key set/shape (+3 keys), `test_north_sea_cta_1_frequency` (now blank chart, eaip 128.13), `test_only_gatwick_differs_from_the_old_pick` (compares `frequency_eaip`); `scripts/frequency_check.py` reports eAIP and chart values.
 - Result: `uv run python -m unittest discover -s tests` 147/147 OK; 147/147 with sockets/DNS blocked via `/tmp/opencode/no_net_runner.py`. PLAN E8d/E8e ticked.
 - Issues: Prestwick unresolved (rule predicts 129.455, unverified); caa-map must handle 259 empty frequency labels; Portsmouth 120.230 is Solent CTA; London/City dual frequency.
+- 2026-11-26 (export): added `scripts/export_all.py` + smoke test; regenerated all 8 `out/` JSON files offline; suite 149/149 (also with sockets blocked); no commit.
