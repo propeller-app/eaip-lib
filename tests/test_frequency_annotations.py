@@ -232,11 +232,11 @@ class TestDangerIdentExport(unittest.TestCase):
         cls.exported = export_danger(cls.records, boundaries)
 
     def test_ident_is_stripped_and_eaip_ident_kept(self):
-        # EGD044 is printed at fixture line 1018, EGR1U001A at 6580.
+        # EGD044 is printed at fixture line 1018, EGR610A at 6484.
         by_eaip = {entry['eaip_ident']: entry
                    for entry in self.exported['danger']}
         self.assertEqual(by_eaip['EGD044']['ident'], 'D044')
-        self.assertEqual(by_eaip['EGR1U001A']['ident'], 'R1U001A')
+        self.assertEqual(by_eaip['EGR610A']['ident'], 'R610A')
         for entry in self.exported['danger']:
             self.assertTrue(entry['eaip_ident'].startswith('EG'))
             self.assertEqual(entry['ident'], entry['eaip_ident'][2:])

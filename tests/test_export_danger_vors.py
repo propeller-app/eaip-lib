@@ -65,18 +65,20 @@ class TestExportDanger(unittest.TestCase):
         cls.exported = export_danger(cls.records, cls.boundaries)
 
     def test_counts(self):
-        # 1307 records = 1035 with a digit in the upper limit + 272 without.
-        # Exported upper forms: AGL 661 + ALT 315 + FL 59 = 1035.
-        # Skipped reasons: "As Per AUP / UUP" 227 + "UNL" 45 = 272.
+        # 1307 records = 225 exported + 1082 skipped.
+        # EGR<n>U records are unmanned-only (fixture line 16178): 812 skipped
+        # as "uas_only", including 2 whose upper limit is UNL.
+        # Exported upper forms: ALT 166 + FL 59 = 225.
+        # Other skipped reasons: "As Per AUP / UUP" 227 + "UNL" 43 = 270.
         self.assertEqual(len(self.records), 1307)
         self.assertEqual(self.failed, [])
-        self.assertEqual(len(self.exported['danger']), 1035)
-        self.assertEqual(len(self.exported['skipped']), 272)
+        self.assertEqual(len(self.exported['danger']), 225)
+        self.assertEqual(len(self.exported['skipped']), 1082)
         self.assertEqual(
             {reason: sum(1 for entry in self.exported['skipped']
                          if entry['reason'] == reason)
-             for reason in ('As Per AUP / UUP', 'UNL')},
-            {'As Per AUP / UUP': 227, 'UNL': 45})
+             for reason in ('uas_only', 'As Per AUP / UUP', 'UNL')},
+            {'uas_only': 812, 'As Per AUP / UUP': 227, 'UNL': 43})
 
     def test_entry_shape(self):
         for entry in self.exported['danger']:
@@ -109,6 +111,47 @@ class TestExportDanger(unittest.TestCase):
                             entry['upper_limit'])
             self.assertRegex(entry['upper_limit'], UPPER_RE)
 
+    def test_uas_only_records_are_skipped_before_unl(self):
+        # Fixture line 16178: idents starting EGR<n>U (n = one digit) apply to
+        # Unmanned Aircraft Systems only. 810 have a numeric upper limit and
+        # 2 (EGR4U011A, EGR4U012) print UNL; the uas_only check comes first.
+        skipped = {entry['ident']: entry['reason']
+                   for entry in self.exported['skipped']}
+        uas = [ident for ident in skipped if re.match(r'^EGR\dU', ident)]
+        self.assertEqual(len(uas), 812)
+        self.assertTrue(all(skipped[ident] == 'uas_only' for ident in uas))
+        self.assertEqual(skipped['EGR4U011A'], 'uas_only')
+        self.assertEqual(skipped['EGR4U012'], 'uas_only')
+        exported = [entry['ident'] for entry in self.exported['danger']]
+        self.assertFalse(any(re.match(r'^EGR\dU', ident) for ident in exported))
+        self.assertNotIn('EGR1U001A', exported)
+
+    def test_manned_d_p_r_records_are_unchanged(self):
+        # Removing the EGR<n>U records leaves every other exported record.
+        by_ident = {entry['eaip_ident']: entry
+                    for entry in self.exported['danger']}
+        for ident, section in (('EGD001', 'Danger Area'),
+                               ('EGP611', 'Prohibited Area'),
+                               ('EGP813', 'Prohibited Area'),
+                               ('EGR323', 'Restricted Area'),
+                               ('EGR610A', 'Restricted Area')):
+            self.assertEqual(by_ident[ident]['section'], section)
+        self.assertEqual(
+            {section: sum(1 for entry in self.exported['danger']
+                          if entry['section'] == section)
+             for section in ('Danger Area', 'Prohibited Area',
+                             'Restricted Area')},
+            {'Danger Area': 177, 'Prohibited Area': 2,
+             'Restricted Area': 46})
+        # Every non-UAS record with a numeric upper limit is still exported.
+        expected = {
+            record['ident'] for record in self.records
+            if not re.match(r'^EGR\dU', record['ident'])
+            and re.search(
+                r'\d',
+                (record['limits'].get('upper') or {}).get('text') or '')}
+        self.assertEqual(set(by_ident), expected)
+
     def test_approximate_records_are_flagged(self):
         flagged = [entry['eaip_ident'] for entry in self.exported['danger']
                    if entry['approximate']]
@@ -123,9 +166,9 @@ class TestExportDanger(unittest.TestCase):
         self.assertEqual(by_ident['EGD001']['name'], 'TREVOSE HEAD')
         self.assertEqual(by_ident['EGD001']['upper_limit'], '1000 FT ALT')
         self.assertEqual(by_ident['EGD001']['lower_limit'], 'SFC')
-        # EGR1U001A: fixture upper "2000 FT AGL".
-        self.assertEqual(by_ident['EGR1U001A']['upper_limit'],
-                         '2000 FT AGL')
+        # EGR1U001A: fixture upper "2000 FT AGL", but the ident is
+        # unmanned-only, so it is skipped (see test_uas_only_records...).
+        self.assertNotIn('EGR1U001A', by_ident)
         # EGD064A: fixture upper "FL 660" -> "FL660".
         self.assertEqual(by_ident['EGD064A']['upper_limit'], 'FL660')
         # EGD005A is a strict circle: 121-point closed ring.
@@ -244,7 +287,7 @@ class TestWriteFiles(unittest.TestCase):
                 'vors.json': result['vors']['vors'],
                 'vors_skipped.json': result['vors']['skipped'],
             }
-            self.assertEqual(len(expected['danger.json']), 1035)
+            self.assertEqual(len(expected['danger.json']), 225)
             self.assertEqual(len(expected['vors.json']), 21)
             for filename, value in expected.items():
                 with open(pathlib.Path(directory) / filename,

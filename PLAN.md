@@ -134,5 +134,9 @@ Follow-ups:
 - Portsmouth 120.230 in the E8d evidence belongs to Solent CTA, not Portsmouth CTA; include it in the next chart check.
 - London/City has four eAIP values but one chart value (125.625); decide whether the caa-map label needs a dual-frequency note.
 
+### E8f [x] Keep unmanned-aircraft-only areas out of danger.json
+Files: eaip/export.py, tests/test_export_danger_vors.py, tests/test_frequency_annotations.py.
+Done: the ENR-5.1 note (fixture line 16178) says idents starting `EGRnU` (n = one digit) apply to Unmanned Aircraft Systems only, "unless otherwise stated either in the remarks section or associated SI". 812 fixture records match `^EGR\dU` (659 `EGR<n>U<nnn><letter>`, 153 `EGR<n>U<nnn>`; 661 `2000 FT AGL`, 149 `FT ALT`, 2 `UNL`); no matching record says manned and no non-matching record says unmanned-only. `export_danger` skips them with reason `uas_only` before the UNL/AUP rule: danger 1035 -> 225, skipped 272 -> 1082 (`uas_only` 812, `As Per AUP / UUP` 227, `UNL` 43); the remaining danger limits are 166 `FT ALT` + 59 `FL`; suite 151/151, offline 151/151.
+
 ### E9 [ ] Investigate MATZ and VRP sources
 Research only, no code: report where MATZ and VRPs are published and whether NATS eAIP has them.

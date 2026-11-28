@@ -390,6 +390,10 @@ ROSE_ROTATION_SIGN = -1
 _DANGER_UPPER_RE = re.compile(r'^(FL\d+|\d+ FT (?:ALT|AGL))$')
 _DANGER_LOWER_RE = re.compile(
     r'^(FL\d+|\d+ FT (?:ALT|AGL)|SFC|As Per AUP / UUP)?$')
+# ENR-5.1 note: idents starting "EGRnU" (n = one digit) apply to Unmanned
+# Aircraft Systems only. caa-map draws a manned VFR chart, so these records
+# are skipped before the UNL/AUP test.
+_UAS_ONLY_RE = re.compile(r'^EGR\dU')
 
 
 def _danger_text(text: typing.Optional[str]) -> str:
@@ -412,8 +416,11 @@ def export_danger(
     """
     Export ENR-5.1 records in caa-map's danger.json shape.
 
-    Only records whose printed upper limit contains a digit are exported, so
-    the renderer's ``re.findall(r'(\\d+)', upper_limit)[0]`` cannot raise.
+    Records whose ident starts ``EGR<n>U`` (``n`` = one digit) are
+    unmanned-aircraft-only per the ENR-5.1 note and go to ``skipped`` with
+    reason ``uas_only``, checked before the UNL/AUP rule. Only the remaining
+    records whose printed upper limit contains a digit are exported, so the
+    renderer's ``re.findall(r'(\\d+)', upper_limit)[0]`` cannot raise.
     ``UNL`` and ``As Per AUP / UUP`` records go to ``skipped`` with the
     printed text as the reason. Lower limits may be ``SFC``, ``FL n``,
     ``n FT ALT/AGL``, ``As Per AUP / UUP`` or absent (exported as ``''``).
@@ -446,6 +453,15 @@ def export_danger(
         limits = record.get('limits') or {}
         upper_limit = limits.get('upper')
         upper_text = '' if upper_limit is None else (upper_limit.get('text') or '')
+
+        if isinstance(ident, str) and _UAS_ONLY_RE.match(ident):
+            result['skipped'].append({
+                'ident': ident,
+                'name': name,
+                'section': section,
+                'reason': 'uas_only',
+            })
+            continue
 
         if re.search(r'\d', upper_text) is None:
             result['skipped'].append({

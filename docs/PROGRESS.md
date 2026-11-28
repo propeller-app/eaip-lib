@@ -88,3 +88,9 @@
 - Result: `uv run python -m unittest discover -s tests` 147/147 OK; 147/147 with sockets/DNS blocked via `/tmp/opencode/no_net_runner.py`. PLAN E8d/E8e ticked.
 - Issues: Prestwick unresolved (rule predicts 129.455, unverified); caa-map must handle 259 empty frequency labels; Portsmouth 120.230 is Solent CTA; London/City dual frequency.
 - 2026-11-26 (export): added `scripts/export_all.py` + smoke test; regenerated all 8 `out/` JSON files offline; suite 149/149 (also with sockets blocked); no commit.
+
+## 2026-11-28 (E8f)
+- Done: ENR-5.1 UAS note at fixture line 16178 (prefix `EGRnU`, n one digit, "unless otherwise stated"); 812 records match, including all 661 `2000 FT AGL`; no manned/only contradiction.
+- Done: `export_danger` skips UAS-only records as `uas_only` before the UNL/AUP rule; danger 1035 -> 225, skipped 272 -> 1082 (`uas_only` 812, `As Per AUP / UUP` 227, `UNL` 43); remaining 166 `FT ALT` + 59 `FL`; all 8 `out/` JSON regenerated.
+- Result: suite 151/151 OK; offline runner 151/151 OK; PLAN E8f ticked; not committed.
+- Issues: 196 non-UAS danger records list UAS as an activity but none restricts the area to UAS, so the note's EGD/EGP/EGR rule keeps them in `danger.json`.
