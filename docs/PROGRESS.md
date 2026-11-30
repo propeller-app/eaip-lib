@@ -108,3 +108,9 @@
 - Result: `uv run python -m unittest discover -s tests` 204/204 OK; also 204/204 with `socket.connect`/`connect_ex`/`create_connection`/`getaddrinfo` blocked. No network, no new dependencies, no existing files changed apart from this log.
 - Next: E11b fetch command (`scripts/fetch_eaip.py`) and offline `export_all.py` directory input; menu validity is only "looks like HTML" because no menu fixture exists.
 - Issues: `fetch_failures.json` records only the current run (manifest is merged); the menu page check is unverified pending a saved menu fixture.
+
+## 2026-11-30 (E11b)
+- Done: `fetch_pages` records a body-read exception (timeout, reset, `IncompleteRead`) as a failure, counts it towards the 5-failure abort, caches nothing and continues; `USER_AGENT` now names `https://github.com/propeller-app/eaip-lib`. New pure `parse_menu_icaos` returns 116 sorted fixture codes (EGKK/EGKR/EGLL/EGKA present, 0 AD-2 links missed) and now backs the menu validity check, which requires at least one ICAO.
+- Done: new `scripts/fetch_eaip.py` with `--date`, repeatable `--icao`, `--pages ad2|enr|all`, `--limit`, `--delay` (minimum 1.0), `--force`, `--dry-run`, `--cache-root`; menu first when AD 2 discovery is needed (never with `--icao` or `--pages enr`), then ENR, then sorted AD 2; shared limit/delay, abort stops requests, dry-run writes nothing, exits 0/1/2.
+- Result: 223/223 tests OK (`tests.test_fetch` 41, `tests.test_fetch_cli` 13); dry-run `--icao EGKA,EGKK,EGKR` printed 6 pages and wrote nothing.
+- Issues: a menu failure counts known ENR pages as not attempted but cannot count undiscovered AD 2 pages; `fetch_failures.json` is written per fetch call, though a menu failure stops the run before any later call.

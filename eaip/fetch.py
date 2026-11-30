@@ -14,10 +14,13 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import time
 import typing
 import urllib.error
 import urllib.request
+
+from bs4 import BeautifulSoup
 
 from eaip import (EAIP_AIRFIELD_URL, EAIP_AIRSPACES_URL, EAIP_MENU_URL,
                   airac_effective_date, get_formatted_date)
@@ -28,7 +31,7 @@ ENR41_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/e
 ENR51_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-ENR-5.1-en-GB.html'
 """URL format for the ENR-5.1 prohibited/restricted/danger areas page; ``{0}`` is the date."""
 
-USER_AGENT = 'eaip-lib/0.0.1 (+https://github.com/propellor-app/eaip-lib)'
+USER_AGENT = 'eaip-lib/0.0.1 (+https://github.com/propeller-app/eaip-lib)'
 """Identifying User-Agent sent with live requests."""
 
 HTTP_TIMEOUT = 60.0
@@ -154,15 +157,53 @@ def page_urls(
     return urls
 
 
+_MENU_AD2_ID = re.compile(r'^AD-2\.([A-Z]{2}[A-Z0-9]{2})$')
+_MENU_AD2_DETAILS = re.compile(r'^AD-2\.([A-Z]{2}[A-Z0-9]{2})details$')
+_MENU_AD2_HREF = re.compile(
+    r'EG-AD-2\.([A-Z]{2}[A-Z0-9]{2})-en-GB\.html')
+
+
+def parse_menu_icaos(
+        html: typing.Union[str, bytes]) -> typing.List[str]:
+    """
+    Return the AD 2 ICAO codes in a menu page, sorted and de-duplicated.
+
+    The menu fixture puts each aerodrome's link and detail container in
+    ``AD-2.<ICAO>`` and ``AD-2.<ICAO>details`` ids under ``AD-2details``.
+    Ids and ``EG-AD-2.<ICAO>-en-GB.html`` links are both read, so whitespace
+    between elements does not matter. If the container id changes, the whole
+    document is searched instead.
+
+    :param html: Raw menu HTML as text or bytes.
+    :return: Sorted unique ICAO codes, for example ``['EGKA', 'EGKK']``.
+    """
+    if not html:
+        return []
+    soup = BeautifulSoup(html, 'html.parser')
+    container = soup.find(id='AD-2details') or soup
+    codes = set()
+    for element in container.find_all(id=True):
+        element_id = element.get('id') or ''
+        match = (_MENU_AD2_ID.match(element_id)
+                 or _MENU_AD2_DETAILS.match(element_id))
+        if match:
+            codes.add(match.group(1).upper())
+    for link in container.find_all('a', href=True):
+        match = _MENU_AD2_HREF.search(link.get('href') or '')
+        if match:
+            codes.add(match.group(1).upper())
+    return sorted(codes)
+
+
 def looks_like_page(page: str, content: bytes) -> bool:
     """
     Return whether downloaded or cached bytes look like the requested page.
 
     The checks are derived from the saved fixtures: an AD 2 page carries the
     heading id of its own ICAO (``AD-2.EGKR``), and an ENR page carries the
-    section id (``ENR-2.1``). They are deliberately cheap and strict enough
-    that one fixture fails another page's check. There is no saved menu
-    fixture, so the menu check only requires an HTML document.
+    section id (``ENR-2.1``). The menu must contain at least one AD 2 ICAO
+    code, as found by :func:`parse_menu_icaos`. They are deliberately cheap
+    and strict enough that one fixture fails another page's check.
 
     :param page: ``menu``, an ENR page or ``AD-2.<ICAO>``.
     :param content: Raw response or cache bytes.
@@ -172,7 +213,7 @@ def looks_like_page(page: str, content: bytes) -> bool:
         return False
     content = bytes(content)
     if page == 'menu':
-        return b'<html' in content.lower()
+        return bool(parse_menu_icaos(content))
     if page in ENR_PAGES:
         return f'id="{page}"'.encode('ascii') in content
     if page.startswith('AD-2.'):
@@ -383,17 +424,27 @@ def fetch_pages(
             failure = {'page': page, 'url': url, 'status': None,
                        'error': str(exc) or type(exc).__name__}
         else:
+            read_error = None
             try:
                 status = _status_of(response)
                 if status == 200:
-                    content = response.read()
+                    try:
+                        content = response.read()
+                    except Exception as exc:
+                        # A timeout, reset or IncompleteRead while reading the
+                        # body is a failed page, not a crash.
+                        content = None
+                        read_error = str(exc) or type(exc).__name__
                 else:
                     # Never read or write an HTTP error body.
                     content = None
             finally:
                 _close(response)
 
-            if status != 200:
+            if read_error is not None:
+                failure = {'page': page, 'url': url,
+                           'status': status, 'error': read_error}
+            elif status != 200:
                 failure = {'page': page, 'url': url,
                            'status': status, 'error': None}
             elif not looks_like_page(page, content):

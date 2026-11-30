@@ -6,6 +6,7 @@ calling the real urllib opener fail, so the suite is safe with no network.
 
 import datetime
 import hashlib
+import http.client
 import json
 import pathlib
 import unittest
@@ -21,7 +22,8 @@ AIRAC_DATE = datetime.date(2026, 11, 26)
 DATE_TEXT = '2026-11-26'
 
 VALID_BODY = {
-    'menu': b'<html><body>eAIP menu</body></html>',
+    'menu': (b'<html><body><div id="AD-2details">'
+             b'<div id="AD-2.EGKRdetails"></div></div></body></html>'),
     'ENR-2.1': b'<html><div id="ENR-2.1">CTR</div></html>',
     'ENR-4.1': b'<html><div id="ENR-4.1">VOR</div></html>',
     'ENR-5.1': b'<html><div id="ENR-5.1">DANGER</div></html>',
@@ -53,8 +55,20 @@ class FakeResponse:
         self.closed = True
 
 
+class ReadErrorResponse(FakeResponse):
+    """A 200 response whose body read raises (timeout, reset, short read)."""
+
+    def __init__(self, error):
+        super().__init__(200)
+        self._error = error
+
+    def read(self):
+        self.body_read = True
+        raise self._error
+
+
 class FakeOpener:
-    """Returns (status, body) pairs or raises queued exceptions, in order."""
+    """Returns (status, body) pairs, response objects or raises exceptions."""
 
     def __init__(self, responses):
         self.responses = list(responses)
@@ -65,6 +79,8 @@ class FakeOpener:
         item = self.responses.pop(0)
         if isinstance(item, BaseException):
             raise item
+        if isinstance(item, FakeResponse):
+            return item
         status, body = item
         return FakeResponse(status, body)
 
@@ -157,6 +173,10 @@ class TestUrlsAndDates(unittest.TestCase):
                     / '.cache' / 'eaip-lib')
         self.assertEqual(pathlib.Path(fetch.default_cache_root()), expected)
 
+    def test_user_agent_names_the_repository_url(self):
+        self.assertIn('https://github.com/propeller-app/eaip-lib',
+                      fetch.USER_AGENT)
+
 
 class TestFixtureValidityGate(unittest.TestCase):
     """The checks are derived from the saved fixtures: each passes its own
@@ -189,6 +209,51 @@ class TestFixtureValidityGate(unittest.TestCase):
         self.assertFalse(fetch.looks_like_page('ENR-2.1',
                                                b'<html>Not found</html>'))
         self.assertFalse(fetch.looks_like_page('AD-2.EGKR', b'<html></html>'))
+
+
+class TestMenuParser(unittest.TestCase):
+
+    def test_fixture_menu_returns_sorted_unique_icaos(self):
+        codes = fetch.parse_menu_icaos(fixture('EG-menu-en-GB.html'))
+        self.assertEqual(len(codes), 116)
+        self.assertEqual(codes, sorted(set(codes)))
+        self.assertEqual(codes[:5], ['EGAA', 'EGAB', 'EGAC', 'EGAD', 'EGAE'])
+        self.assertEqual(codes[-5:],
+                         ['EGTH', 'EGTK', 'EGTO', 'EGTR', 'EGTU'])
+        for code in ('EGKK', 'EGKR', 'EGLL', 'EGKA'):
+            with self.subTest(code=code):
+                self.assertIn(code, codes)
+
+    def test_parser_handles_whitespace_duplicates_and_bytes(self):
+        html = """
+        <html><body><div id="AD-2details">
+          <div class="Hx">
+            <a id="EGKRplus" href="#">+</a>
+            <a id="AD-2.EGKR"
+               href="../eAIP/EG-AD-2.EGKR-en-GB.html#AD-2.EGKR">EGKR</a>
+          </div>
+          <div id="AD-2.EGKRdetails"></div>
+          <div class="Hx">
+            <a id="AD-2.EGKK"
+               href="../eAIP/EG-AD-2.EGKK-en-GB.html#AD-2.EGKK">EGKK</a>
+          </div>
+          <div id="AD-2.EGKKdetails"></div>
+          <div class="Hx">
+            <a id="AD-2.EGKR"
+               href="../eAIP/EG-AD-2.EGKR-en-GB.html#AD-2.EGKR">EGKR</a>
+          </div>
+        </div></body></html>
+        """
+        self.assertEqual(fetch.parse_menu_icaos(html), ['EGKK', 'EGKR'])
+        self.assertEqual(fetch.parse_menu_icaos(html.encode('utf-8')),
+                         ['EGKK', 'EGKR'])
+
+    def test_menu_validity_requires_at_least_one_icao(self):
+        self.assertTrue(fetch.looks_like_page(
+            'menu', fixture('EG-menu-en-GB.html')))
+        self.assertFalse(fetch.looks_like_page(
+            'menu', b'<html><body>eAIP menu</body></html>'))
+        self.assertFalse(fetch.looks_like_page('menu', b''))
 
 
 class TestCache(unittest.TestCase):
@@ -438,6 +503,39 @@ class TestFailures(unittest.TestCase):
             self.assertEqual(len(opener.calls), 5)
             self.assertTrue(result['aborted'])
             self.assertEqual(result['not_attempted'], ['menu'])
+
+    def test_read_error_is_a_failure_and_the_run_continues(self):
+        responses = [ReadErrorResponse(http.client.IncompleteRead(b'part')),
+                     (200, VALID_BODY['ENR-4.1'])]
+        with TemporaryCache() as root:
+            result, opener, _ = run(
+                ['ENR-2.1', 'ENR-4.1'], responses, cache_root=root)
+            self.assertEqual(len(opener.calls), 2)
+            self.assertFalse(result['aborted'])
+            self.assertEqual(len(result['failed']), 1)
+            self.assertEqual(result['failed'][0]['page'], 'ENR-2.1')
+            self.assertEqual(result['failed'][0]['status'], 200)
+            self.assertIn('IncompleteRead', result['failed'][0]['error'])
+            self.assertFalse(fetch.cache_path(
+                root, AIRAC_DATE, 'ENR-2.1').exists())
+            self.assertEqual([p['page'] for p in result['fetched']],
+                             ['ENR-4.1'])
+            self.assertTrue(responses[0].closed)
+
+    def test_read_errors_count_towards_the_consecutive_failure_limit(self):
+        pages = ['ENR-2.1', 'ENR-4.1', 'ENR-5.1',
+                 'AD-2.EGKR', 'AD-2.EGKK', 'menu']
+        responses = [ReadErrorResponse(TimeoutError('read timed out'))
+                     for _ in pages[:5]]
+        with TemporaryCache() as root:
+            result, opener, _ = run(pages, responses, cache_root=root)
+            self.assertEqual(len(opener.calls), 5)
+            self.assertTrue(result['aborted'])
+            self.assertEqual(result['not_attempted'], ['menu'])
+            self.assertEqual(len(result['failed']), 5)
+            self.assertTrue(all(entry['status'] == 200
+                                for entry in result['failed']))
+            self.assertTrue(all(response.closed for response in responses))
 
     def test_error_body_is_never_written(self):
         secret = b'TOP SECRET ERROR BODY'
