@@ -1,9 +1,11 @@
+import datetime
 import json
 import os
 import re
 import typing
 
-from eaip.airspace.boundary import parse_boundaries
+from eaip.airspace.boundary import (BoundaryError, parse_ad2_boundary,
+                                    parse_boundaries)
 from eaip.enr21 import parse_enr21
 from eaip.enr41 import parse_enr41
 from eaip.enr51 import parse_enr51, parse_enr51_boundaries
@@ -20,6 +22,13 @@ _DOC_RE = re.compile(r'\bDOC\s+(\d+(?:\.\d+)?)\s*NM', re.IGNORECASE)
 _BARE_NOTE_RE = re.compile(r'^\(?\s*Note\s+\d+\s*\)?\.?$', re.IGNORECASE)
 _CLASS_RE = re.compile(r'^[A-G]$')
 _SKIPPED_REASON = 'FIR/UIR/OCA or no CTA/CTR/TMA keyword'
+_AD2_SECTION = 'AD 2.17'
+# AD-2 fixtures are parsed offline; this date only affects the (unused here)
+# chart links that get_airfield_from_raw_html builds.
+_AD2_EAIP_DATE = datetime.datetime(2026, 1, 22)
+_UPPER_LIMIT_RE = re.compile(r'Upper limit:\s*(.+)', re.IGNORECASE)
+_LOWER_LIMIT_RE = re.compile(r'Lower limit:\s*(.+)', re.IGNORECASE)
+_CLASS_SPLIT_RE = re.compile(r'[^A-Za-z]+')
 
 # Records whose chart frequency James checked against the CAA 1:500 000 chart
 # (E8d). The chart values and MATCH/DIFFER/NONE kinds live in
@@ -274,6 +283,241 @@ def _boundary(record: typing.Mapping[str, typing.Any],
     return points, list(parsed.get('exclusions') or [])
 
 
+def _normalise_name(name: str) -> str:
+    """
+    Case- and spacing-insensitive form used to detect duplicate airspace names.
+    """
+    return ' '.join(name.split()).upper()
+
+
+def _ad2_target(designation: str) -> typing.Optional[str]:
+    """
+    ``'ctrs'`` for a designation ending in CTR, ``'atzs'`` for ATZ, else None.
+    """
+    words = designation.split()
+    if not words:
+        return None
+    word = words[-1].upper()
+    if word == 'CTR':
+        return 'ctrs'
+    if word == 'ATZ':
+        return 'atzs'
+    return None
+
+
+def _single_class(text: str, name: str) -> str:
+    """
+    The one airspace class printed in an AD 2.17 class cell.
+
+    A CTR may print more than one class (for example ``D`` and ``G``); that is
+    ambiguous for this export and raises instead of silently picking one.
+    """
+    values = [value.upper() for value in _CLASS_SPLIT_RE.split(text or '')
+              if value]
+    if len(values) != 1:
+        found = values if values else [text]
+        raise ValueError(
+            f'{name}: expected one airspace class, found {found!r}')
+    if _CLASS_RE.match(values[0]) is None:
+        raise ValueError(f'{name}: invalid class {values[0]!r}')
+    return values[0]
+
+
+def _ad2_boundary_text(airspace: typing.Any) -> str:
+    """
+    The lateral-limit text after the designation line of an Airspace object.
+    """
+    raw = airspace.data[0]
+    parts = raw.split('\n', 1)
+    if len(parts) != 2 or not parts[1].strip():
+        raise ValueError(f'{airspace.designation}: missing lateral limits')
+    return parts[1].strip()
+
+
+def _ad2_limits(airspace: typing.Any, name: str) -> typing.Tuple[str, str]:
+    """
+    The AD 2.17 upper/lower limits, normalised by the ENR-2.1 limit formatter.
+    """
+    text = airspace.data[1] if len(airspace.data) > 1 else ''
+    upper = _UPPER_LIMIT_RE.search(text or '')
+    lower = _LOWER_LIMIT_RE.search(text or '')
+    if upper is None or lower is None:
+        raise ValueError(f'{name}: missing vertical limit')
+    return (_normalise_limit(upper.group(1), name),
+            _normalise_limit(lower.group(1), name))
+
+
+def export_ad2_airspaces(
+        pages: typing.Mapping[str, str]
+) -> typing.Dict[str, typing.List[dict]]:
+    """
+    Export AD 2.17 CTR and ATZ rows from saved AD-2 pages.
+
+    Pages are processed in filename order. A CTR entry has the same keys as an
+    ENR-2.1 CTR entry, with ``frequency``/``frequency_eaip`` empty,
+    ``frequency_verified`` False and ``squawk`` empty. An ATZ entry has only
+    ``name``, ``boundary`` and ``source``. ``source`` is ``'<ICAO> AD 2.17'``.
+
+    A page that cannot be parsed (including a page with no AD 2.17 table) is
+    reported in ``skipped`` under the fixture filename. A 2.17 row that is not
+    a CTR or ATZ, or whose boundary cannot be parsed, is reported under its
+    designation with the aerodrome ICAO. More than one class in a CTR raises
+    :class:`ValueError` instead of guessing.
+
+    :param pages: Mapping of fixture filename to AD-2 HTML text.
+    :return: ``{'ctrs': [...], 'atzs': [...], 'skipped': [{'name', 'reason',
+        'icao'}]}`` in filename and document order.
+    """
+    result = {'ctrs': [], 'atzs': [], 'skipped': []}
+
+    for filename in sorted(pages):
+        try:
+            import eaip
+            from eaip.airspace import Airspace
+            airfield = eaip.get_airfield_from_raw_html(
+                pages[filename], _AD2_EAIP_DATE)
+            icao = airfield.icao
+            rows = airfield.data['2.17']['data'] or []
+        except Exception as error:  # noqa: BLE001 - report the page by name
+            result['skipped'].append({
+                'name': filename,
+                'reason': f'page failed to parse: {error}',
+                'icao': '',
+            })
+            continue
+
+        for index, row in enumerate(rows[2:], start=3):
+            if len(row) != 7:
+                result['skipped'].append({
+                    'name': f'{filename} row {index}',
+                    'reason': f'expected 7 cells, found {len(row)}',
+                    'icao': icao,
+                })
+                continue
+
+            airspace = Airspace(airfield, row)
+            designation = ' '.join(str(airspace.designation).split())
+            target = _ad2_target(designation)
+            if target is None:
+                result['skipped'].append({
+                    'name': designation,
+                    'reason': 'not a CTR or ATZ',
+                    'icao': icao,
+                })
+                continue
+
+            try:
+                boundary = parse_ad2_boundary(
+                    _ad2_boundary_text(airspace))
+            except BoundaryError as error:
+                result['skipped'].append({
+                    'name': designation,
+                    'reason': f'boundary failed to parse: {error}',
+                    'icao': icao,
+                })
+                continue
+
+            source = f'{icao} {_AD2_SECTION}'
+            points = [dict(point) for point in boundary['points']]
+
+            if target == 'atzs':
+                result['atzs'].append({
+                    'name': designation,
+                    'boundary': points,
+                    'source': source,
+                })
+                continue
+
+            upper_limit, lower_limit = _ad2_limits(airspace, designation)
+            result['ctrs'].append({
+                'name': designation,
+                'upper_limit': upper_limit,
+                'lower_limit': lower_limit,
+                '_class': _single_class(str(airspace.class_), designation),
+                'frequency': '',
+                'frequency_eaip': '',
+                'frequency_on_chart': False,
+                'frequency_verified': False,
+                'frequency_annotation': '',
+                'frequency_ambiguous': False,
+                'squawk': '',
+                'boundary': points,
+                'band_index': 0,
+                'frequencies': [],
+                'exclusions': [],
+                'source': source,
+            })
+
+    return result
+
+
+def merge_ad2_airspaces(
+        enr_result: typing.Mapping[str, typing.List[dict]],
+        ad2_result: typing.Mapping[str, typing.List[dict]],
+) -> typing.Dict[str, typing.List[dict]]:
+    """
+    Add AD-2 CTR/ATZ results to the ENR-2.1 export without changing ENR rows.
+
+    A CTR whose name matches an ENR-2.1 CTR after normalising case and spacing
+    is dropped from the AD-2 additions, the ENR record is kept, and the
+    duplicate is recorded in ``skipped`` with reason ``duplicate CTR name``.
+
+    :param enr_result: Result of :func:`export_airspaces`.
+    :param ad2_result: Result of :func:`export_ad2_airspaces`.
+    :return: A new dict with ``ctas``, ``ctrs``, ``tma``, ``atzs`` and
+        ``skipped`` lists. ENR entries are not copied or modified.
+    """
+    merged = {
+        'ctas': list(enr_result.get('ctas') or []),
+        'ctrs': list(enr_result.get('ctrs') or []),
+        'tma': list(enr_result.get('tma') or []),
+        'atzs': list(ad2_result.get('atzs') or []),
+        'skipped': list(enr_result.get('skipped') or []),
+    }
+
+    enr_names = {_normalise_name(entry['name']) for entry in merged['ctrs']}
+    for entry in ad2_result.get('ctrs') or []:
+        name = entry['name']
+        if _normalise_name(name) in enr_names:
+            source = entry.get('source') or ''
+            merged['skipped'].append({
+                'name': name,
+                'reason': 'duplicate CTR name; ENR-2.1 record kept',
+                'icao': source.split()[0] if source.split() else '',
+            })
+            continue
+        merged['ctrs'].append(entry)
+        enr_names.add(_normalise_name(name))
+
+    merged['skipped'].extend(ad2_result.get('skipped') or [])
+    return merged
+
+
+def export_airspaces_with_ad2(
+        enr_html: str,
+        ad2_pages: typing.Mapping[str, str],
+) -> typing.Dict[str, typing.List[dict]]:
+    """
+    Export ENR-2.1 CTA/CTR/TMA plus AD-2 2.17 CTR/ATZ in one result.
+
+    CTA and TMA data are exactly the ENR-2.1 export; only CTRs are extended and
+    a new ``atzs`` list is added.
+
+    :param enr_html: The eAIP ENR-2.1 HTML document.
+    :param ad2_pages: Mapping of AD-2 fixture filename to HTML text.
+    :return: The merged result from :func:`merge_ad2_airspaces`.
+    :raises ValueError: If any ENR boundary fails to parse.
+    """
+    records = parse_enr21(enr_html)
+    boundaries, failed = parse_boundaries(records)
+    if failed:
+        raise ValueError(
+            f'{len(failed)} boundaries failed to parse: {failed}')
+    enr_result = export_airspaces(records, boundaries)
+    ad2_result = export_ad2_airspaces(ad2_pages)
+    return merge_ad2_airspaces(enr_result, ad2_result)
+
+
 def export_airspaces(
         records: typing.Iterable[typing.Mapping[str, typing.Any]],
         boundaries: typing.Mapping[str, typing.Mapping[str, typing.Any]],
@@ -352,29 +596,44 @@ def export_airspaces(
     return result
 
 
-def write_airspace_files(html: str, out_dir: str) -> typing.Dict[str, list]:
+def write_airspace_files(
+        html: str,
+        out_dir: str,
+        ad2_pages: typing.Optional[typing.Mapping[str, str]] = None,
+) -> typing.Dict[str, list]:
     """
-    Parse an ENR-2.1 document and write the four caa-map JSON files.
+    Parse airspace documents and write the caa-map JSON files.
 
-    Files are ``ctas.json``, ``ctrs.json``, ``tma.json`` and
-    ``skipped_airspaces.json``, written with UTF-8 and one-space indentation.
-    The directory is created if needed. A boundary parse failure raises
-    instead of writing a partial export.
+    With no ``ad2_pages`` this writes exactly the four ENR-2.1 files:
+    ``ctas.json``, ``ctrs.json``, ``tma.json`` and
+    ``skipped_airspaces.json``. With ``ad2_pages`` it also merges AD-2 2.17
+    CTR/ATZ rows and writes ``atzs.json``; ``ctas.json`` and ``tma.json`` are
+    unchanged from the ENR-2.1-only export. Files use UTF-8 and one-space
+    indentation. The directory is created if needed. A boundary parse failure
+    raises instead of writing a partial export.
 
     :param html: The eAIP ENR-2.1 HTML document.
-    :param out_dir: Directory to write the four files into.
-    :return: The same dict as :func:`export_airspaces`.
+    :param out_dir: Directory to write the files into.
+    :param ad2_pages: Optional mapping of AD-2 fixture filename to HTML text.
+    :return: The same dict as :func:`export_airspaces`, plus ``atzs`` when
+        ``ad2_pages`` is given.
     :raises ValueError: If a boundary fails to parse, or a record is invalid.
     """
-    records = parse_enr21(html)
-    boundaries, failed = parse_boundaries(records)
-    if failed:
-        raise ValueError(
-            f'{len(failed)} boundaries failed to parse: {failed}')
+    if ad2_pages is None:
+        records = parse_enr21(html)
+        boundaries, failed = parse_boundaries(records)
+        if failed:
+            raise ValueError(
+                f'{len(failed)} boundaries failed to parse: {failed}')
 
-    result = export_airspaces(records, boundaries)
+        result = export_airspaces(records, boundaries)
+        files = _FILES
+    else:
+        result = export_airspaces_with_ad2(html, ad2_pages)
+        files = _FILES + (('atzs', 'atzs.json'),)
+
     os.makedirs(out_dir, exist_ok=True)
-    for key, filename in _FILES:
+    for key, filename in files:
         with open(os.path.join(out_dir, filename), 'w',
                   encoding='utf-8') as handle:
             json.dump(result[key], handle, ensure_ascii=False, indent=1)

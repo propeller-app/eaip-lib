@@ -44,6 +44,10 @@ _SAME_EXTENT_RE = re.compile(r'^\s*Same\s+extent\s+as\s+(?P<target>.+?)\.?\s*$',
                              re.IGNORECASE)
 _EXCLUSION_RE = re.compile(r'\s*\bbut\s+excluding\s+the\s+(?P<name>.+?)\.\s*$',
                            re.IGNORECASE)
+_AD2_CIRCLE_RE = re.compile(
+    r'^A\s+circle,\s*(?P<radius>\d+(?:\.\d+)?)\s*(?P<unit>NM|M|FT)\s+radius,\s*'
+    r'centred\s+at\s+' + _COORD + r'(?:\s+.*)?$',
+    re.IGNORECASE)
 
 
 class BoundaryError(ValueError):
@@ -287,6 +291,58 @@ def parse_boundary(text: str) -> typing.List[typing.Dict[str, float]]:
             f'boundary is not closed: first {first["lat"]:.6f},{first["lng"]:.6f} '
             f'last {last["lat"]:.6f},{last["lng"]:.6f}')
     return points
+
+
+def parse_ad2_boundary(text: str) -> typing.Dict[str, typing.Any]:
+    """
+    Parse one AD 2.17 lateral-limit string into geometry.
+
+    AD 2.17 uses either the same vertex/arc grammar as ENR-2.1 or a circle
+    sentence such as ``A circle, 2.5 NM radius, centred at 510853N 0001125W
+    on longest notified runway (08R/26L)``. Circle wording reuses
+    :func:`circle_points`; everything else is passed to :func:`parse_boundary`
+    unchanged. Trailing prose after the circle centre is ignored because it
+    describes the runway, not extra geometry.
+
+    :param text: Raw AD 2.17 lateral-limit text.
+    :return: ``{'shape': 'polygon'|'circle', 'points': [{lat, lng}],
+        'circle': None|{'centre', 'radius_nm', 'printed_radius',
+        'printed_unit'}}``. ``points`` is closed (first equals last) and in
+        WGS84 decimal degrees.
+    :raises BoundaryError: If the text does not fit either grammar.
+    """
+    collapsed = re.sub(r'\s+', ' ', text).strip()
+    if collapsed.endswith('.'):
+        collapsed = collapsed[:-1].rstrip()
+
+    match = _AD2_CIRCLE_RE.match(collapsed)
+    if match is not None:
+        printed_radius = match.group('radius')
+        printed_unit = match.group('unit').upper()
+        centre = _coordinate(match.groups(), 2)
+        radius = float(printed_radius)
+        if printed_unit == 'NM':
+            radius_nm = radius
+        elif printed_unit == 'M':
+            radius_nm = radius / NM_METRES
+        else:
+            radius_nm = radius * 0.3048 / NM_METRES
+        return {
+            'shape': 'circle',
+            'points': circle_points(centre, radius_nm),
+            'circle': {
+                'centre': centre,
+                'radius_nm': radius_nm,
+                'printed_radius': printed_radius,
+                'printed_unit': printed_unit,
+            },
+        }
+
+    return {
+        'shape': 'polygon',
+        'points': parse_boundary(collapsed),
+        'circle': None,
+    }
 
 
 def parse_boundaries(

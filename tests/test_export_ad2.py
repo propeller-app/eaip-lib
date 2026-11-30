@@ -1,0 +1,213 @@
+import math
+import pathlib
+import tempfile
+import unittest
+from unittest import mock
+
+from eaip.airspace.boundary import parse_boundaries
+from eaip.enr21 import parse_enr21
+from eaip.export import (export_ad2_airspaces, export_airspaces,
+                         export_airspaces_with_ad2, merge_ad2_airspaces,
+                         write_airspace_files)
+from eaip.export import _ad2_target, _single_class
+
+
+FIXTURES = pathlib.Path(__file__).parent / 'fixtures'
+ENR_FIXTURE = FIXTURES / 'EG-ENR-2.1.html'
+
+EARTH_RADIUS_METRES = 6371000.0
+NM_METRES = 1852.0
+
+
+def _coord(text):
+    """DMS ``lat/lng`` from the fixture text to decimal degrees."""
+    lat_text, lng_text = text.split()
+    lat = (int(lat_text[0:2]) + int(lat_text[2:4]) / 60
+           + int(lat_text[4:6]) / 3600)
+    lng = (int(lng_text[0:3]) + int(lng_text[3:5]) / 60
+           + int(lng_text[5:7]) / 3600)
+    if lat_text[-1] == 'S':
+        lat = -lat
+    if lng_text[-1] == 'W':
+        lng = -lng
+    return {'lat': lat, 'lng': lng}
+
+
+def _distance_nm(a, b):
+    lat1, lon1 = math.radians(a['lat']), math.radians(a['lng'])
+    lat2, lon2 = math.radians(b['lat']), math.radians(b['lng'])
+    h = (math.sin((lat2 - lat1) / 2) ** 2
+         + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2)
+    return 2 * EARTH_RADIUS_METRES * math.asin(math.sqrt(h)) / NM_METRES
+
+
+class TestExportAD2(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.enr_html = ENR_FIXTURE.read_text(encoding='utf-8')
+        cls.ad2_pages = {
+            path.name: path.read_text(encoding='utf-8')
+            for path in sorted(FIXTURES.glob('EG-AD-2.*.html'))
+        }
+        enr_records = parse_enr21(cls.enr_html)
+        enr_boundaries, failed = parse_boundaries(enr_records)
+        assert failed == []
+        cls.enr_only = export_airspaces(enr_records, enr_boundaries)
+        cls.exported = export_airspaces_with_ad2(cls.enr_html, cls.ad2_pages)
+        cls.ctrs = {entry['name']: entry for entry in cls.exported['ctrs']}
+        cls.atzs = {entry['name']: entry for entry in cls.exported['atzs']}
+
+    def test_fixtures_are_sorted_and_complete(self):
+        self.assertEqual(list(self.ad2_pages), [
+            'EG-AD-2.EGKK.html', 'EG-AD-2.EGKR.html'])
+
+    def test_counts(self):
+        self.assertEqual(len(self.exported['ctrs']), 2)
+        self.assertEqual(len(self.exported['atzs']), 2)
+        self.assertEqual(len(self.exported['skipped']),
+                         len(self.enr_only['skipped']))
+
+    def test_london_gatwick_ctr(self):
+        entry = self.ctrs['LONDON GATWICK CTR']
+        brize = next(item for item in self.enr_only['ctrs']
+                     if item['name'] == 'BRIZE NORTON CTR')
+        self.assertEqual(set(entry), set(brize))
+        self.assertEqual(entry['_class'], 'D')
+        self.assertEqual(entry['upper_limit'], '2500 FT ALT')
+        self.assertEqual(entry['lower_limit'], 'SFC')
+        self.assertEqual(entry['frequency'], '')
+        self.assertIs(entry['frequency_verified'], False)
+        self.assertEqual(entry['squawk'], '')
+        self.assertEqual(entry['source'], 'EGKK AD 2.17')
+        self.assertEqual(entry['boundary'][0], entry['boundary'][-1])
+
+    def test_london_gatwick_atz(self):
+        entry = self.atzs['LONDON GATWICK ATZ']
+        self.assertEqual(set(entry), {'name', 'boundary', 'source'})
+        self.assertEqual(entry['source'], 'EGKK AD 2.17')
+        self.assertEqual(entry['boundary'][0], entry['boundary'][-1])
+        centre = _coord('510853N 0001125W')
+        for point in entry['boundary']:
+            self.assertAlmostEqual(_distance_nm(centre, point), 2.5,
+                                   delta=0.01)
+
+    def test_redhill_atz(self):
+        entry = self.atzs['REDHILL ATZ']
+        self.assertEqual(set(entry), {'name', 'boundary', 'source'})
+        self.assertEqual(entry['source'], 'EGKR AD 2.17')
+        points = entry['boundary']
+        self.assertEqual(points[0], points[-1])
+        self.assertGreater(len(points), 4)
+        centre = _coord('511249N 0000819W')
+        on_arc = [point for point in points
+                  if abs(_distance_nm(centre, point) - 2.0) < 0.01]
+        self.assertGreater(len(on_arc), 10)
+
+    def test_brize_norton_ctr_unchanged(self):
+        brize = next(entry for entry in self.enr_only['ctrs']
+                     if entry['name'] == 'BRIZE NORTON CTR')
+        self.assertEqual(self.ctrs['BRIZE NORTON CTR'], brize)
+
+    def test_ctas_and_tma_are_unchanged(self):
+        self.assertEqual(self.exported['ctas'], self.enr_only['ctas'])
+        self.assertEqual(self.exported['tma'], self.enr_only['tma'])
+
+    def test_ctas_and_tma_files_are_byte_identical(self):
+        with tempfile.TemporaryDirectory() as before, \
+                tempfile.TemporaryDirectory() as after:
+            write_airspace_files(self.enr_html, before)
+            write_airspace_files(self.enr_html, after,
+                                 ad2_pages=self.ad2_pages)
+            for filename in ('ctas.json', 'tma.json'):
+                self.assertEqual(
+                    (pathlib.Path(before) / filename).read_bytes(),
+                    (pathlib.Path(after) / filename).read_bytes(),
+                    filename)
+
+    def test_write_files_round_trip_includes_atzs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = write_airspace_files(
+                self.enr_html, directory, ad2_pages=self.ad2_pages)
+            self.assertEqual(result['ctrs'], self.exported['ctrs'])
+            self.assertEqual(result['atzs'], self.exported['atzs'])
+            self.assertTrue(
+                (pathlib.Path(directory) / 'atzs.json').is_file())
+
+
+class TestExportAD2Strictness(unittest.TestCase):
+
+    def test_unparseable_page_is_reported_by_name(self):
+        result = export_ad2_airspaces({'broken-page.html': '<html></html>'})
+        self.assertEqual(result['ctrs'], [])
+        self.assertEqual(result['atzs'], [])
+        self.assertEqual(len(result['skipped']), 1)
+        self.assertEqual(result['skipped'][0]['name'], 'broken-page.html')
+        self.assertIn('failed to parse',
+                      result['skipped'][0]['reason'].lower())
+
+    def test_duplicate_name_keeps_enr_record(self):
+        enr = {
+            'ctrs': [{'name': 'BRIZE NORTON CTR', 'source': 'ENR-2.1'}],
+            'ctas': [], 'tma': [], 'skipped': [],
+        }
+        ad2 = {
+            'ctrs': [{'name': ' brize   norton ctr ',
+                      'source': 'EGZZ AD 2.17'}],
+            'atzs': [], 'skipped': [],
+        }
+        merged = merge_ad2_airspaces(enr, ad2)
+        self.assertEqual(len(merged['ctrs']), 1)
+        self.assertIs(merged['ctrs'][0], enr['ctrs'][0])
+        duplicates = [entry for entry in merged['skipped']
+                      if 'duplicate' in entry['reason'].lower()]
+        self.assertEqual(len(duplicates), 1)
+        self.assertEqual(duplicates[0]['name'], ' brize   norton ctr ')
+        self.assertEqual(duplicates[0]['icao'], 'EGZZ')
+
+    def test_more_than_one_ctr_class_stops(self):
+        with self.assertRaisesRegex(ValueError, 'class'):
+            _single_class('D\nG', 'TEST CTR')
+
+    def test_only_ctr_and_atz_are_routed(self):
+        self.assertEqual(_ad2_target('LONDON GATWICK CTR'), 'ctrs')
+        self.assertEqual(_ad2_target('REDHILL ATZ'), 'atzs')
+        self.assertIsNone(_ad2_target('BRIZE NORTON CTA'))
+
+    def test_other_row_is_skipped_with_icao(self):
+        class FakeAirfield:
+            icao = 'EGZZ'
+            data = {'2.17': {'data': [
+                [], [],
+                ['TEST CTA', 'Upper limit: 2000 FT ALT\n'
+                 'Lower limit: SFC', 'D', '-', '6000 FT', '-', '-'],
+            ]}}
+
+        with mock.patch('eaip.get_airfield_from_raw_html',
+                        return_value=FakeAirfield()):
+            result = export_ad2_airspaces({'fake.html': 'ignored'})
+        self.assertEqual(result['ctrs'], [])
+        self.assertEqual(result['atzs'], [])
+        self.assertEqual(result['skipped'], [{
+            'name': 'TEST CTA',
+            'reason': 'not a CTR or ATZ',
+            'icao': 'EGZZ',
+        }])
+
+    def test_malformed_row_is_reported_by_page_and_row(self):
+        class FakeAirfield:
+            icao = 'EGZZ'
+            data = {'2.17': {'data': [[], [], ['too short']]}}
+
+        with mock.patch('eaip.get_airfield_from_raw_html',
+                        return_value=FakeAirfield()):
+            result = export_ad2_airspaces({'fake.html': 'ignored'})
+        self.assertEqual(len(result['skipped']), 1)
+        self.assertEqual(result['skipped'][0]['name'], 'fake.html row 3')
+        self.assertEqual(result['skipped'][0]['icao'], 'EGZZ')
+        self.assertIn('expected 7 cells',
+                      result['skipped'][0]['reason'])
+
+
+if __name__ == '__main__':
+    unittest.main()

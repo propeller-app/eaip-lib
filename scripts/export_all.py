@@ -1,7 +1,8 @@
 """
 Write every caa-map JSON file from the saved eAIP fixtures.
 
-Offline only: the three HTML fixtures are read from disk; nothing is fetched.
+Offline only: the ENR fixtures and every ``EG-AD-2.*.html`` page are read from
+disk; nothing is fetched.
 
 Run from the repository root::
 
@@ -24,6 +25,7 @@ OUTPUT_FILES = (
     'ctas.json',
     'ctrs.json',
     'tma.json',
+    'atzs.json',
     'skipped_airspaces.json',
     'danger.json',
     'danger_skipped.json',
@@ -45,6 +47,16 @@ def _read_fixtures(fixtures_dir):
     return documents
 
 
+def _read_ad2_pages(fixtures_dir):
+    """
+    Every ``EG-AD-2.*.html`` fixture, keyed by filename in sorted order.
+    """
+    return {
+        path.name: path.read_text(encoding='utf-8')
+        for path in sorted(pathlib.Path(fixtures_dir).glob('EG-AD-2.*.html'))
+    }
+
+
 def export_all(out_dir=OUT, fixtures_dir=FIXTURES):
     """
     Parse the saved fixtures and write all caa-map JSON files to ``out_dir``.
@@ -53,8 +65,10 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES):
     :raises FileNotFoundError: If a fixture is missing.
     """
     documents = _read_fixtures(fixtures_dir)
+    ad2_pages = _read_ad2_pages(fixtures_dir)
     out_dir = pathlib.Path(out_dir)
-    airspaces = write_airspace_files(documents['ENR-2.1'], str(out_dir))
+    airspaces = write_airspace_files(
+        documents['ENR-2.1'], str(out_dir), ad2_pages=ad2_pages)
     danger_vors = write_danger_vors_files(
         documents['ENR-5.1'], documents['ENR-4.1'], str(out_dir))
     return {'airspaces': airspaces, 'danger_vors': danger_vors}
@@ -71,6 +85,7 @@ def main(out_dir=OUT, fixtures_dir=FIXTURES):
         'ctas.json': len(airspaces['ctas']),
         'ctrs.json': len(airspaces['ctrs']),
         'tma.json': len(airspaces['tma']),
+        'atzs.json': len(airspaces['atzs']),
         'skipped_airspaces.json': len(airspaces['skipped']),
         'danger.json': len(danger_vors['danger']['danger']),
         'danger_skipped.json': len(danger_vors['danger']['skipped']),
