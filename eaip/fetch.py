@@ -1,0 +1,463 @@
+"""Fetch eAIP pages into an AIRAC-keyed cache, one request at a time.
+
+This module is the only part of the library intended for the fetch command.
+It is deliberately synchronous and offline-testable: :func:`fetch_pages` takes
+an injectable ``opener`` and ``sleep`` so tests never touch the network.
+
+Pages are named by strings: ``menu``, ``ENR-2.1``, ``ENR-4.1``, ``ENR-5.1``
+and ``AD-2.<ICAO>``. Cache filenames match the saved fixtures, for example
+``EG-AD-2.EGKR.html`` and ``EG-ENR-2.1.html``.
+"""
+
+import datetime
+import hashlib
+import json
+import os
+import pathlib
+import time
+import typing
+import urllib.error
+import urllib.request
+
+from eaip import (EAIP_AIRFIELD_URL, EAIP_AIRSPACES_URL, EAIP_MENU_URL,
+                  airac_effective_date, get_formatted_date)
+
+ENR41_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-ENR-4.1-en-GB.html'
+"""URL format for the ENR-4.1 radio navigation aids page; ``{0}`` is the date."""
+
+ENR51_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-ENR-5.1-en-GB.html'
+"""URL format for the ENR-5.1 prohibited/restricted/danger areas page; ``{0}`` is the date."""
+
+USER_AGENT = 'eaip-lib/0.0.1 (+https://github.com/propellor-app/eaip-lib)'
+"""Identifying User-Agent sent with live requests."""
+
+HTTP_TIMEOUT = 60.0
+"""Default per-request timeout, in seconds."""
+
+MAX_CONSECUTIVE_FAILURES = 5
+"""Abort after this many consecutive failed live requests."""
+
+ENR_PAGES = ('ENR-2.1', 'ENR-4.1', 'ENR-5.1')
+"""ENR pages fetched by name; filenames are ``EG-<page>.html``."""
+
+_REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def default_cache_root() -> pathlib.Path:
+    """Return the repo-local cache directory, ``<repo>/.cache/eaip-lib``."""
+    return _REPO_ROOT / '.cache' / 'eaip-lib'
+
+
+def resolve_date(
+        eaip_date: typing.Union[str, datetime.date, datetime.datetime, None] = None
+) -> datetime.datetime:
+    """
+    Resolve and validate an eAIP date.
+
+    ``None`` means the latest AIRAC effective date
+    (:func:`eaip.airac_effective_date`). Strings must be ``YYYY-MM-DD``.
+    An explicit date that is not an AIRAC effective date raises
+    :class:`ValueError`; no confirmation request is made.
+
+    :param eaip_date: Date override, or ``None`` for the latest AIRAC date.
+    :return: Naive midnight ``datetime.datetime``.
+    """
+    if eaip_date is None:
+        return airac_effective_date()
+
+    if isinstance(eaip_date, str):
+        try:
+            day = datetime.datetime.strptime(eaip_date, '%Y-%m-%d').date()
+        except ValueError:
+            raise ValueError(
+                f'Invalid eAIP date {eaip_date!r}; expected YYYY-MM-DD') from None
+    elif isinstance(eaip_date, datetime.datetime):
+        day = eaip_date.date()
+    elif isinstance(eaip_date, datetime.date):
+        day = eaip_date
+    else:
+        raise TypeError(
+            'eaip_date must be a date, datetime, YYYY-MM-DD string or None, '
+            f'not {type(eaip_date).__name__}')
+
+    if airac_effective_date(day).date() != day:
+        raise ValueError(
+            f'{day.isoformat()} is not an AIRAC effective date')
+    return datetime.datetime(day.year, day.month, day.day)
+
+
+def _icao_from_page(page: str) -> str:
+    if not page.startswith('AD-2.') or len(page) == len('AD-2.'):
+        raise ValueError(f'Invalid AD 2 page name {page!r}')
+    return page[len('AD-2.'):]
+
+
+def page_filename(page: str) -> str:
+    """
+    Return the cache filename for a page name.
+
+    :param page: ``menu``, an ENR page or ``AD-2.<ICAO>``.
+    :return: Filename matching the saved fixtures.
+    """
+    if page == 'menu':
+        return 'EG-menu-en-GB.html'
+    if page in ENR_PAGES:
+        return f'EG-{page}.html'
+    if page.startswith('AD-2.'):
+        return f'EG-AD-2.{_icao_from_page(page)}.html'
+    raise ValueError(f'Unknown page name {page!r}')
+
+
+def page_url(
+        page: str,
+        eaip_date: typing.Union[str, datetime.date, datetime.datetime, None] = None
+) -> str:
+    """
+    Return the live URL for a page.
+
+    :param page: ``menu``, an ENR page or ``AD-2.<ICAO>``.
+    :param eaip_date: Date override, or ``None`` for the latest AIRAC date.
+    :return: Absolute URL.
+    """
+    date_text = get_formatted_date(resolve_date(eaip_date))
+    if page == 'menu':
+        return EAIP_MENU_URL.format(date_text)
+    if page == 'ENR-2.1':
+        return EAIP_AIRSPACES_URL.format(date_text)
+    if page == 'ENR-4.1':
+        return ENR41_URL.format(date_text)
+    if page == 'ENR-5.1':
+        return ENR51_URL.format(date_text)
+    if page.startswith('AD-2.'):
+        return EAIP_AIRFIELD_URL.format(date_text, _icao_from_page(page))
+    raise ValueError(f'Unknown page name {page!r}')
+
+
+def page_urls(
+        eaip_date: typing.Union[str, datetime.date, datetime.datetime, None] = None,
+        icaos: typing.Iterable[str] = ()) -> typing.Dict[str, str]:
+    """
+    Return a mapping of page name to URL.
+
+    Includes ``menu`` and the three ENR pages, plus one ``AD-2.<ICAO>`` entry
+    per ICAO passed in ``icaos``.
+
+    :param eaip_date: Date override, or ``None`` for the latest AIRAC date.
+    :param icaos: ICAO codes whose AD 2 pages should be included.
+    :return: ``{page_name: url}``.
+    """
+    date = resolve_date(eaip_date)
+    urls = {page: page_url(page, date) for page in ('menu',) + ENR_PAGES}
+    for icao in icaos:
+        page = f'AD-2.{icao}'
+        urls[page] = page_url(page, date)
+    return urls
+
+
+def looks_like_page(page: str, content: bytes) -> bool:
+    """
+    Return whether downloaded or cached bytes look like the requested page.
+
+    The checks are derived from the saved fixtures: an AD 2 page carries the
+    heading id of its own ICAO (``AD-2.EGKR``), and an ENR page carries the
+    section id (``ENR-2.1``). They are deliberately cheap and strict enough
+    that one fixture fails another page's check. There is no saved menu
+    fixture, so the menu check only requires an HTML document.
+
+    :param page: ``menu``, an ENR page or ``AD-2.<ICAO>``.
+    :param content: Raw response or cache bytes.
+    :return: ``True`` if the content looks like ``page``.
+    """
+    if not content:
+        return False
+    content = bytes(content)
+    if page == 'menu':
+        return b'<html' in content.lower()
+    if page in ENR_PAGES:
+        return f'id="{page}"'.encode('ascii') in content
+    if page.startswith('AD-2.'):
+        icao = _icao_from_page(page)
+        return f'id="AD-2.{icao}"'.encode('ascii') in content
+    return False
+
+
+def cache_directory(
+        cache_root: typing.Union[str, pathlib.Path],
+        eaip_date: typing.Union[str, datetime.date, datetime.datetime, None] = None
+) -> pathlib.Path:
+    """Return ``<cache_root>/<YYYY-MM-DD>`` for a validated eAIP date."""
+    return pathlib.Path(cache_root) / get_formatted_date(resolve_date(eaip_date))
+
+
+def cache_path(
+        cache_root: typing.Union[str, pathlib.Path],
+        eaip_date: typing.Union[str, datetime.date, datetime.datetime, None],
+        page: str) -> pathlib.Path:
+    """Return the cache path of a page, without checking whether it exists."""
+    return cache_directory(cache_root, eaip_date) / page_filename(page)
+
+
+def read_cached_page(
+        cache_root: typing.Union[str, pathlib.Path],
+        eaip_date: typing.Union[str, datetime.date, datetime.datetime, None],
+        page: str) -> typing.Optional[bytes]:
+    """
+    Return cached bytes for a page, or ``None``.
+
+    A file counts as a cache hit only if it exists and passes
+    :func:`looks_like_page`; an invalid cached file is treated as a miss.
+    """
+    try:
+        content = cache_path(cache_root, eaip_date, page).read_bytes()
+    except OSError:
+        return None
+    return content if looks_like_page(page, content) else None
+
+
+def _default_opener(url: str, timeout: float = HTTP_TIMEOUT):
+    request = urllib.request.Request(
+        url, headers={'User-Agent': USER_AGENT})
+    return urllib.request.urlopen(request, timeout=timeout)
+
+
+def _close(response) -> None:
+    close = getattr(response, 'close', None)
+    if close is not None:
+        try:
+            close()
+        except Exception:
+            pass
+
+
+def _status_of(response) -> typing.Optional[int]:
+    status = getattr(response, 'status', None)
+    if status is None:
+        getcode = getattr(response, 'getcode', None)
+        if getcode is not None:
+            status = getcode()
+    return status
+
+
+def _write_atomic(path: pathlib.Path, content: bytes) -> None:
+    """Write to ``<name>.part``, then ``os.replace``; remove the part on error."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + '.part')
+    try:
+        with open(part, 'wb') as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(part, path)
+    except BaseException:
+        try:
+            part.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def _read_json(path: pathlib.Path) -> dict:
+    try:
+        with open(path, encoding='utf-8') as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_json(path: pathlib.Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, 'w', encoding='utf-8') as handle:
+        json.dump(data, handle, indent=2, sort_keys=True)
+        handle.write('\n')
+
+
+def _now() -> str:
+    return datetime.datetime.now(
+        datetime.timezone.utc).isoformat(timespec='seconds')
+
+
+def fetch_pages(
+        pages: typing.Iterable[str],
+        eaip_date: typing.Union[str, datetime.date, datetime.datetime, None] = None,
+        cache_root: typing.Union[str, pathlib.Path, None] = None,
+        opener: typing.Callable[..., typing.Any] = None,
+        sleep: typing.Callable[[float], typing.Any] = None,
+        delay: float = 2.0,
+        limit: typing.Optional[int] = None,
+        force: bool = False,
+        timeout: float = HTTP_TIMEOUT) -> dict:
+    """
+    Fetch eAIP pages sequentially into an AIRAC-keyed cache.
+
+    Pages are processed in the order given. Cache hits make no request and no
+    wait; each live request after the first waits ``delay`` seconds first,
+    including when the previous request failed. There are no retries.
+
+    A page is a success only for HTTP 200 content that passes
+    :func:`looks_like_page`; invalid content is never cached. A failed page is
+    not cached, so a later run tries it again.
+
+    The run aborts immediately on HTTP 403 or 429. Otherwise it aborts after
+    five consecutive failures (timeouts and connection errors included); a
+    successful download resets the count. ``limit`` counts live requests,
+    successful or not, while cache hits do not consume it.
+
+    ``manifest.json`` is merged with any existing manifest; per fetched page it
+    records the URL, byte count, SHA-256 and fetch time. ``fetch_failures.json``
+    records this run's failures (page, URL, status or error, timestamp) and
+    never an HTTP error body.
+
+    :param pages: Page names (``menu``, ENR pages, ``AD-2.<ICAO>``).
+    :param eaip_date: Date override, or ``None`` for the latest AIRAC date.
+    :param cache_root: Cache root; defaults to :func:`default_cache_root`.
+    :param opener: Callable ``opener(url, timeout=...)`` returning a response
+        with ``.status`` and ``.read()``; defaults to urllib.
+    :param sleep: Callable taking seconds; defaults to :func:`time.sleep`.
+    :param delay: Seconds between live requests.
+    :param limit: Maximum live requests, or ``None`` for no limit.
+    :param force: Ignore valid cache hits and re-download pages.
+    :param timeout: Per-request timeout in seconds.
+    :return: ``{eaip_date, fetched, cached, failed, not_attempted, aborted}``
+        where ``failed`` entries hold ``page``, ``url``, ``status`` and
+        ``error`` (one of the last two is ``None`` for an HTTP status vs an
+        exception/invalid content).
+    """
+    date = resolve_date(eaip_date)
+    date_text = get_formatted_date(date)
+    root = pathlib.Path(cache_root) if cache_root is not None else default_cache_root()
+    opener = opener if opener is not None else _default_opener
+    sleep = sleep if sleep is not None else time.sleep
+
+    if delay < 0:
+        raise ValueError('delay must not be negative')
+    if limit is not None and limit < 0:
+        raise ValueError('limit must not be negative')
+
+    page_list = list(pages)
+    # Validate every page name before making any request.
+    for page in page_list:
+        page_filename(page)
+        page_url(page, date)
+
+    fetched = []
+    cached = []
+    failed = []
+    not_attempted = []
+    aborted = False
+    abort_reason = None
+    live_requests = 0
+    consecutive_failures = 0
+    manifest_path = cache_directory(root, date) / 'manifest.json'
+
+    for index, page in enumerate(page_list):
+        url = page_url(page, date)
+
+        if not force:
+            content = read_cached_page(root, date, page)
+            if content is not None:
+                cached.append({
+                    'page': page,
+                    'url': url,
+                    'path': str(cache_path(root, date, page)),
+                    'bytes': len(content),
+                })
+                continue
+
+        if limit is not None and live_requests >= limit:
+            not_attempted.append(page)
+            continue
+
+        if live_requests:
+            sleep(delay)
+        live_requests += 1
+
+        failure = None
+        try:
+            response = opener(url, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            _close(exc)
+            failure = {'page': page, 'url': url,
+                       'status': exc.code, 'error': None}
+        except Exception as exc:
+            failure = {'page': page, 'url': url, 'status': None,
+                       'error': str(exc) or type(exc).__name__}
+        else:
+            try:
+                status = _status_of(response)
+                if status == 200:
+                    content = response.read()
+                else:
+                    # Never read or write an HTTP error body.
+                    content = None
+            finally:
+                _close(response)
+
+            if status != 200:
+                failure = {'page': page, 'url': url,
+                           'status': status, 'error': None}
+            elif not looks_like_page(page, content):
+                failure = {
+                    'page': page, 'url': url, 'status': 200,
+                    'error': 'content does not match the requested page',
+                }
+            else:
+                path = cache_path(root, date, page)
+                try:
+                    _write_atomic(path, content)
+                except OSError as exc:
+                    failure = {'page': page, 'url': url, 'status': 200,
+                               'error': f'cache write failed: {exc}'}
+                else:
+                    consecutive_failures = 0
+                    entry = {
+                        'url': url,
+                        'bytes': len(content),
+                        'sha256': hashlib.sha256(content).hexdigest(),
+                        'fetch_time': _now(),
+                    }
+                    fetched.append({
+                        'page': page,
+                        'url': url,
+                        'path': str(path),
+                        'bytes': len(content),
+                        'sha256': entry['sha256'],
+                    })
+                    manifest = _read_json(manifest_path)
+                    manifest_pages = manifest.get('pages')
+                    if not isinstance(manifest_pages, dict):
+                        manifest_pages = {}
+                    manifest_pages[page] = entry
+                    manifest['eaip_date'] = date_text
+                    manifest['pages'] = manifest_pages
+                    _write_json(manifest_path, manifest)
+                    continue
+
+        failed.append(failure)
+        consecutive_failures += 1
+
+        if failure['status'] in (403, 429):
+            aborted = True
+            abort_reason = f'http_{failure["status"]}'
+        elif consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+            aborted = True
+            abort_reason = 'consecutive_failures'
+
+        if aborted:
+            not_attempted.extend(page_list[index + 1:])
+            break
+
+    _write_json(cache_directory(root, date) / 'fetch_failures.json', {
+        'eaip_date': date_text,
+        'failures': [dict(entry, timestamp=_now()) for entry in failed],
+    })
+
+    return {
+        'eaip_date': date_text,
+        'fetched': fetched,
+        'cached': cached,
+        'failed': failed,
+        'not_attempted': not_attempted,
+        'aborted': aborted,
+        'abort_reason': abort_reason,
+    }
