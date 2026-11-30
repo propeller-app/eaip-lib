@@ -121,7 +121,16 @@ def _arc_points(start: typing.Dict[str, float], end: typing.Dict[str, float],
                 direction: str) -> typing.List[typing.Dict[str, float]]:
     """
     Points from ``start`` to ``end`` along the arc, excluding ``start`` and
-    including ``end``. Interior points sit at the stated radius.
+    including ``end``.
+
+    The published endpoints are not usually exactly ``radius`` from the
+    published centre, so the sampled radius moves linearly from the
+    centre-to-start distance to the centre-to-end distance across the sweep.
+    It is capped at the published radius: where the printed vertices lie
+    outside the stated circle, the arc must not be widened past the published
+    radius, so the joining segment absorbs the small excess. This keeps the
+    first and last segments joined to the printed vertices instead of leaving
+    a step at the stated radius.
     """
     start_distance = _distance_nm(centre, start)
     end_distance = _distance_nm(centre, end)
@@ -145,7 +154,9 @@ def _arc_points(start: typing.Dict[str, float], end: typing.Dict[str, float],
 
     steps = max(1, math.ceil(sweep / MAX_ARC_STEP_DEGREES))
     points = [
-        _destination(centre, start_bearing + signed_sweep * step / steps, radius)
+        _destination(centre, start_bearing + signed_sweep * step / steps,
+                     min(radius,
+                         start_distance + (end_distance - start_distance) * step / steps))
         for step in range(1, steps)
     ]
     points.append(end)
@@ -212,9 +223,11 @@ def parse_boundary(text: str) -> typing.List[typing.Dict[str, float]]:
 
     Whitespace (including newlines) is insignificant. Points are
     ``{'lat': float, 'lng': float}`` in decimal degrees, south and west
-    negative. Arcs are expanded with a step of at most 3 degrees at the stated
-    radius; lines of latitude are expanded with longitude steps of at most 0.5
-    degrees. Both endpoints of every segment are kept exactly as printed.
+    negative. Arcs are expanded with a step of at most 3 degrees; the sampled
+    radius moves linearly from the start distance to the end distance, capped
+    at the stated radius, so the arc reaches both printed endpoints. Lines of
+    latitude are expanded with longitude steps of at most 0.5 degrees. Both
+    endpoints of every segment are kept exactly as printed.
 
     Example:
 

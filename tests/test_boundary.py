@@ -3,7 +3,8 @@ import pathlib
 import re
 import unittest
 
-from eaip.airspace.boundary import (BoundaryError, _distance_nm, circle_points,
+from eaip.airspace.boundary import (BoundaryError, _ARC_RE, _COORD_RE,
+                                    _coordinate, _distance_nm, circle_points,
                                     parse_boundaries, parse_boundary)
 from eaip.enr21 import parse_enr21
 
@@ -72,6 +73,30 @@ def _format(point):
         return f'{degrees:0{width}d}{minutes:02d}{seconds:02d}{hemi}'
 
     return f"{dms(point['lat'], True)} {dms(point['lng'], False)}"
+
+
+def _cross(origin, a, b):
+    return ((a['lng'] - origin['lng']) * (b['lat'] - origin['lat'])
+            - (a['lat'] - origin['lat']) * (b['lng'] - origin['lng']))
+
+
+def _properly_intersect(p1, p2, p3, p4):
+    d1, d2 = _cross(p3, p4, p1), _cross(p3, p4, p2)
+    d3, d4 = _cross(p1, p2, p3), _cross(p1, p2, p4)
+    return (((d1 > 0 and d2 < 0) or (d1 < 0 and d2 > 0))
+            and ((d3 > 0 and d4 < 0) or (d3 < 0 and d4 > 0)))
+
+
+def _self_intersects(points):
+    segments = list(zip(points, points[1:]))
+    for i, (a, b) in enumerate(segments):
+        for j in range(i + 1, len(segments)):
+            if j == i + 1 or (i == 0 and j == len(segments) - 1):
+                continue
+            c, d = segments[j]
+            if _properly_intersect(a, b, c, d):
+                return True
+    return False
 
 
 def _arc_text(centre, start_bearing, end_bearing, direction, radius):
@@ -148,7 +173,7 @@ class TestBoundary(unittest.TestCase):
         for centre_text in ('514513N 0013334W', '514443N 0013631W'):
             centre = _coord(centre_text)
             on_arc = [point for point in points[:-1]
-                      if abs(_distance(centre, point) - 5.5) < 1e-6]
+                      if abs(_distance(centre, point) - 5.5) < 0.05]
             self.assertGreater(len(on_arc), 1)
 
     def test_short_arc_returns_both_endpoints(self):
@@ -249,6 +274,54 @@ class TestBoundary(unittest.TestCase):
         with self.assertRaises(BoundaryError) as caught:
             parse_boundary(text)
         self.assertIn('arc radius check failed', str(caught.exception))
+
+    def test_arc_published_endpoints_are_exact(self):
+        # E10: real arcs whose endpoints are not exactly at the stated radius.
+        for name in ('ABERDEEN CTA 2', 'CARDIFF CTA 1', 'CARDIFF CTA 5',
+                     'NEWCASTLE CTA 4', 'TAY CTA 11'):
+            with self.subTest(name=name):
+                text = re.sub(r'\s+', ' ', self.record(name)['boundary_text']).strip()
+                points = parse_boundary(text)
+                arcs = list(_ARC_RE.finditer(text))
+                self.assertTrue(arcs)
+                for match in arcs:
+                    end = _coordinate(match.groups(), 10)
+                    starts = list(_COORD_RE.finditer(text[:match.start()]))
+                    start = _coordinate(starts[-1].groups())
+                    self.assertIn(start, points)
+                    self.assertIn(end, points)
+
+    def test_arc_radius_interpolates_between_unequal_endpoint_distances(self):
+        centre = _coord('510000N 0000000E')
+        for direction, start_bearing, end_bearing in (
+                ('clockwise', 10, 100), ('anti-clockwise', 100, 10)):
+            with self.subTest(direction=direction):
+                start = _destination(centre, start_bearing, 4.97)
+                end = _destination(centre, end_bearing, 5.03)
+                text = (f'{_format(start)} thence {direction} by the arc of a circle '
+                        f'radius 5 NM centred on {_format(centre)} to {_format(end)} '
+                        f'- {_format(start)}')
+                points = parse_boundary(text)
+                self.assertEqual(points[0], _coord(_format(start)))
+                self.assertEqual(points[-2], _coord(_format(end)))
+                start_distance = _distance_nm(centre, points[0])
+                end_distance = _distance_nm(centre, points[-2])
+                radii = [_distance_nm(centre, point) for point in points[1:-1]]
+                for distance in radii:
+                    self.assertGreaterEqual(distance, min(start_distance, end_distance))
+                    self.assertLessEqual(distance, max(start_distance, end_distance))
+                self.assertGreater(max(radii) - min(radii), 0.02)
+
+    def test_arc_boundaries_with_off_radius_endpoints_are_simple(self):
+        # E10: these five crossed their adjacent edge because the circle-
+        # sampled points stayed at the stated radius instead of following the
+        # printed endpoints.
+        for name in ('ABERDEEN CTA 2', 'CARDIFF CTA 1', 'CARDIFF CTA 5',
+                     'NEWCASTLE CTA 4', 'TAY CTA 11'):
+            with self.subTest(name=name):
+                points = parse_boundary(self.record(name)['boundary_text'])
+                self.assertEqual(points[0], points[-1])
+                self.assertFalse(_self_intersects(points))
 
     def test_gatwick_excluding_raises(self):
         with self.assertRaises(BoundaryError) as caught:

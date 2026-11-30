@@ -94,3 +94,9 @@
 - Done: `export_danger` skips UAS-only records as `uas_only` before the UNL/AUP rule; danger 1035 -> 225, skipped 272 -> 1082 (`uas_only` 812, `As Per AUP / UUP` 227, `UNL` 43); remaining 166 `FT ALT` + 59 `FL`; all 8 `out/` JSON regenerated.
 - Result: suite 151/151 OK; offline runner 151/151 OK; PLAN E8f ticked; not committed.
 - Issues: 196 non-UAS danger records list UAS as an activity but none restricts the area to UAS, so the note's EGD/EGP/EGR rule keeps them in `danger.json`.
+
+## 2026-11-30 (E10)
+- Done: arc sampling at `_arc_points` now interpolates radius from the centre-to-start distance to the centre-to-end distance across the sweep, capped at the published radius; passes through both printed endpoints without make_valid/buffer(0).
+- Result: 169/169 tests OK; regenerated all `out/` JSON; 115 boundaries changed, max movement 154.782 m (ESKMEALS); check_polygons 0 bad in ctas/ctrs/tma/danger/atzs (the five self-intersections are gone, SANDRINGHAM HOUSE stays valid).
+- Tests: added exact-endpoint and no-self-intersection checks for ABERDEEN CTA 2, CARDIFF CTA 1/5, NEWCASTLE CTA 4, TAY CTA 11 plus cw/ccw synthetic off-radius arcs in `tests/test_boundary.py`.
+- Issues: full (uncapped) radius interpolation widened SANDRINGHAM HOUSE past its stated 1.5 NM circle and created a crossing, hence the cap; not committed.
