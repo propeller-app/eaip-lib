@@ -41,6 +41,31 @@ def _distance_nm(a, b):
     return 2 * EARTH_RADIUS_METRES * math.asin(math.sqrt(h)) / NM_METRES
 
 
+def _fake_airfield(icao, rows):
+    """An airfield object whose AD 2.17 table holds ``rows``."""
+    airfield = mock.Mock()
+    airfield.icao = icao
+    airfield.data = {'2.17': {'data': [[], []] + rows}}
+    return airfield
+
+
+def _ctr_row(name, centre='520000N 0010000W', upper='2000 FT ALT',
+             cls='D'):
+    return [
+        f'{name}\nA circle, 2 NM radius, centred at {centre}',
+        f'Upper limit: {upper}\nLower limit: SFC',
+        cls, '-', '-', '-', '-',
+    ]
+
+
+def _atz_row(name, centre='520000N 0010000W'):
+    return [
+        f'{name}\nA circle, 2 NM radius, centred at {centre}',
+        'Upper limit: 2000 FT ALT\nLower limit: SFC',
+        'D', '-', '-', '-', '-',
+    ]
+
+
 class TestExportAD2(unittest.TestCase):
 
     @classmethod
@@ -179,6 +204,17 @@ class TestExportAD2Strictness(unittest.TestCase):
         self.assertEqual(_ad2_target('REDHILL ATZ'), 'atzs')
         self.assertIsNone(_ad2_target('BRIZE NORTON CTA'))
 
+    def test_numbered_and_compass_ctr_are_routed(self):
+        for name in ('EAST MIDLANDS CTR 1', 'FARNBOROUGH CTR 2',
+                     'SOUTHEND CTR 3', 'CHANNEL ISLANDS CTR NORTH',
+                     'CHANNEL ISLANDS CTR SOUTH'):
+            self.assertEqual(_ad2_target(name), 'ctrs', name)
+
+    def test_tmz_rmz_and_flying_zone_stay_skipped(self):
+        for name in ('LONDON CTR TMZ', 'LONDON STANSTED TMZ 1',
+                     'HAWARDEN RMZ 1', 'ST ATHAN LOCAL FLYING ZONE'):
+            self.assertIsNone(_ad2_target(name), name)
+
     def test_other_row_is_skipped_with_icao(self):
         class FakeAirfield:
             icao = 'EGZZ'
@@ -246,6 +282,102 @@ class TestExportAD2Strictness(unittest.TestCase):
                       failed['BAD ATZ']['reason'])
         self.assertTrue(all(entry['icao'] == 'EGZZ'
                             for entry in result['failures']))
+
+    def test_numbered_ctr_export_keeps_printed_name(self):
+        with mock.patch('eaip.get_airfield_from_raw_html',
+                        return_value=_fake_airfield(
+                            'EGNX', [_ctr_row('EAST MIDLANDS CTR 1')])):
+            result = export_ad2_airspaces({'EG-AD-2.EGNX.html': 'ignored'})
+
+        self.assertEqual([entry['name'] for entry in result['ctrs']],
+                         ['EAST MIDLANDS CTR 1'])
+        entry = result['ctrs'][0]
+        self.assertEqual(entry['source'], 'EGNX AD 2.17')
+        self.assertEqual(entry['upper_limit'], '2000 FT ALT')
+        self.assertEqual(entry['lower_limit'], 'SFC')
+        self.assertEqual(entry['_class'], 'D')
+        self.assertEqual(entry['frequency'], '')
+        self.assertEqual(entry['squawk'], '')
+        self.assertEqual(entry['boundary'][0], entry['boundary'][-1])
+
+    def test_compass_ctr_export_keeps_printed_name(self):
+        with mock.patch('eaip.get_airfield_from_raw_html',
+                        return_value=_fake_airfield(
+                            'EGJB',
+                            [_ctr_row('CHANNEL ISLANDS CTR NORTH')])):
+            result = export_ad2_airspaces({'EG-AD-2.EGJB.html': 'ignored'})
+
+        self.assertEqual([entry['name'] for entry in result['ctrs']],
+                         ['CHANNEL ISLANDS CTR NORTH'])
+
+    def test_tmz_is_not_exported_as_ctr(self):
+        with mock.patch('eaip.get_airfield_from_raw_html',
+                        return_value=_fake_airfield(
+                            'EGLL', [_ctr_row('LONDON CTR TMZ')])):
+            result = export_ad2_airspaces({'EG-AD-2.EGLL.html': 'ignored'})
+
+        self.assertEqual(result['ctrs'], [])
+        self.assertEqual(result['skipped'], [{
+            'name': 'LONDON CTR TMZ',
+            'reason': 'not a CTR or ATZ',
+            'icao': 'EGLL',
+        }])
+
+    def test_identical_repeated_rows_are_exported_once(self):
+        pages = {'EG-AD-2.EGJA.html': 'first', 'EG-AD-2.EGJB.html': 'second'}
+        rows = [_ctr_row('CHANNEL ISLANDS CTR NORTH')]
+        with mock.patch('eaip.get_airfield_from_raw_html',
+                        side_effect=[_fake_airfield('EGJA', rows),
+                                     _fake_airfield('EGJB', rows)]):
+            result = export_ad2_airspaces(pages)
+
+        self.assertEqual([entry['name'] for entry in result['ctrs']],
+                         ['CHANNEL ISLANDS CTR NORTH'])
+        self.assertEqual(result['ctrs'][0]['source'], 'EGJA AD 2.17')
+        self.assertEqual(result['failures'], [])
+
+    def test_identical_repeated_atz_rows_are_exported_once(self):
+        pages = {'EG-AD-2.EGJA.html': 'first', 'EG-AD-2.EGJB.html': 'second'}
+        rows = [_atz_row('CHANNEL ISLANDS ATZ')]
+        with mock.patch('eaip.get_airfield_from_raw_html',
+                        side_effect=[_fake_airfield('EGJA', rows),
+                                     _fake_airfield('EGJB', rows)]):
+            result = export_ad2_airspaces(pages)
+
+        self.assertEqual([entry['name'] for entry in result['atzs']],
+                         ['CHANNEL ISLANDS ATZ'])
+
+    def test_repeated_rows_that_differ_stop_with_the_differences(self):
+        pages = {'EG-AD-2.EGJA.html': 'first', 'EG-AD-2.EGJB.html': 'second'}
+        with mock.patch('eaip.get_airfield_from_raw_html',
+                        side_effect=[
+                            _fake_airfield('EGJA', [
+                                _ctr_row('CHANNEL ISLANDS CTR NORTH',
+                                         upper='2000 FT ALT')]),
+                            _fake_airfield('EGJB', [
+                                _ctr_row('CHANNEL ISLANDS CTR NORTH',
+                                         upper='3000 FT ALT')]),
+                        ]):
+            with self.assertRaisesRegex(
+                    ValueError,
+                    "CHANNEL ISLANDS CTR NORTH.*upper_limit.*"
+                    "2000 FT ALT.*3000 FT ALT") as raised:
+                export_ad2_airspaces(pages)
+        self.assertIn('EGJA AD 2.17', str(raised.exception))
+        self.assertIn('EGJB AD 2.17', str(raised.exception))
+
+    def test_repeated_rows_with_different_boundaries_stop(self):
+        pages = {'EG-AD-2.EGJA.html': 'first', 'EG-AD-2.EGJB.html': 'second'}
+        with mock.patch('eaip.get_airfield_from_raw_html',
+                        side_effect=[
+                            _fake_airfield('EGJA', [
+                                _ctr_row('CHANNEL ISLANDS CTR SOUTH')]),
+                            _fake_airfield('EGJB', [
+                                _ctr_row('CHANNEL ISLANDS CTR SOUTH',
+                                         centre='530000N 0020000W')]),
+                        ]):
+            with self.assertRaisesRegex(ValueError, 'boundary differs'):
+                export_ad2_airspaces(pages)
 
 
 if __name__ == '__main__':

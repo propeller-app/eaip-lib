@@ -311,9 +311,18 @@ def _normalise_name(name: str) -> str:
     return ' '.join(name.split()).upper()
 
 
+_CTR_SUFFIXES = frozenset(('NORTH', 'SOUTH', 'EAST', 'WEST'))
+
+
 def _ad2_target(designation: str) -> typing.Optional[str]:
     """
-    ``'ctrs'`` for a designation ending in CTR, ``'atzs'`` for ATZ, else None.
+    ``'ctrs'`` for a CTR, ``'atzs'`` for an ATZ, else None.
+
+    A CTR designation either ends in ``CTR`` or carries a number or compass
+    suffix after it: ``EAST MIDLANDS CTR 1``, ``FARNBOROUGH CTR 2``,
+    ``SOUTHEND CTR 3``, ``CHANNEL ISLANDS CTR NORTH``. A name whose suffix is
+    anything else keeps its printed name but is not a CTR, so ``LONDON CTR
+    TMZ`` (a TMZ) and ``HAWARDEN RMZ 1`` stay unexported.
     """
     words = designation.split()
     if not words:
@@ -323,6 +332,9 @@ def _ad2_target(designation: str) -> typing.Optional[str]:
         return 'ctrs'
     if word == 'ATZ':
         return 'atzs'
+    if (len(words) > 1 and words[-2].upper() == 'CTR'
+            and (word.isdigit() or word in _CTR_SUFFIXES)):
+        return 'ctrs'
     return None
 
 
@@ -376,16 +388,81 @@ def _ad2_icao(filename: str) -> str:
     return match.group(1).upper() if match is not None else ''
 
 
+# Fields that must agree before repeated AD 2.17 rows are collapsed to one.
+# ``source`` is excluded: the same row is printed on each member aerodrome's
+# page, so the page it came from legitimately differs.
+_AD2_IDENTITY_FIELDS = {
+    'ctrs': ('name', 'boundary', 'upper_limit', 'lower_limit', '_class'),
+    'atzs': ('name', 'boundary'),
+}
+
+
+def _ad2_difference(field: str, first: dict, second: dict) -> str:
+    """
+    One readable difference between two same-named AD 2.17 rows.
+    """
+    if field == 'boundary':
+        return ('boundary differs ({} vs {} points)'.format(
+            len(first.get('boundary') or []),
+            len(second.get('boundary') or [])))
+    return (f'{field} {first.get(field)!r} vs {second.get(field)!r}')
+
+
+def _dedupe_ad2(entries: typing.List[dict], target: str) -> typing.List[dict]:
+    """
+    Collapse repeated AD 2.17 rows, or raise when they are not identical.
+
+    The same row is printed on every member aerodrome's 2.17 page (for
+    example CHANNEL ISLANDS CTR NORTH on the Alderney, Guernsey and Jersey
+    pages). A repeated name is exported once, from the first page in filename
+    order, only when the fields in :data:`_AD2_IDENTITY_FIELDS` all match. If
+    they differ, nothing is picked: the differences are raised so the caller
+    stops for a decision.
+    """
+    fields = _AD2_IDENTITY_FIELDS[target]
+    seen = {}
+    unique = []
+    for entry in entries:
+        key = _normalise_name(entry['name'])
+        first = seen.get(key)
+        if first is None:
+            seen[key] = entry
+            unique.append(entry)
+            continue
+        differences = [
+            _ad2_difference(field, first, entry)
+            for field in fields
+            if first.get(field) != entry.get(field)
+        ]
+        if differences:
+            raise ValueError(
+                f'{entry["name"]}: repeated AD 2.17 rows differ ('
+                + '; '.join(differences) + ') in '
+                + f'{first.get("source", "?")} and '
+                + f'{entry.get("source", "?")}; not picking one')
+    return unique
+
+
 def export_ad2_airspaces(
         pages: typing.Mapping[str, str]
 ) -> typing.Dict[str, typing.List[dict]]:
     """
     Export AD 2.17 CTR and ATZ rows from saved AD-2 pages.
 
-    Pages are processed in filename order. A CTR entry has the same keys as an
-    ENR-2.1 CTR entry, with ``frequency``/``frequency_eaip`` empty,
-    ``frequency_verified`` False and ``squawk`` empty. An ATZ entry has only
-    ``name``, ``boundary`` and ``source``. ``source`` is ``'<ICAO> AD 2.17'``.
+    Pages are processed in filename order. A CTR is a designation ending in
+    ``CTR`` or carrying a number or compass suffix after it, such as ``EAST
+    MIDLANDS CTR 1`` or ``CHANNEL ISLANDS CTR NORTH``; its full printed name is
+    kept. TMZ, RMZ and flying-zone rows (including ``LONDON CTR TMZ``) are not
+    CTRs. A CTR entry has the same keys as an ENR-2.1 CTR entry, with
+    ``frequency``/``frequency_eaip`` empty, ``frequency_verified`` False and
+    ``squawk`` empty. An ATZ entry has only ``name``, ``boundary`` and
+    ``source``. ``source`` is ``'<ICAO> AD 2.17'``.
+
+    The same row can be printed on several member aerodromes' pages. Rows that
+    share a name are exported once, from the first page in filename order, only
+    when name, boundary points, upper limit, lower limit and class all match
+    (ATZ rows have name and boundary only). If same-named rows differ, the
+    differences are raised and nothing is picked.
 
     A page that cannot be parsed (including a page with no AD 2.17 table) is
     reported in ``skipped`` and ``failures`` under the fixture filename, with
@@ -482,6 +559,8 @@ def export_ad2_airspaces(
             except Exception as error:  # noqa: BLE001 - keep the other rows
                 fail(designation, str(error), icao)
 
+    result['ctrs'] = _dedupe_ad2(result['ctrs'], 'ctrs')
+    result['atzs'] = _dedupe_ad2(result['atzs'], 'atzs')
     return result
 
 
