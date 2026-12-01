@@ -4,13 +4,32 @@ Goal: extract everything caa-map needs from the NATS eAIP and export it as JSON 
 Fixtures are saved eAIP pages in tests/fixtures/. The human saves them; never fetch from the network.
 
 ## Known issues
-- Line.end bug in legacy eaip/airspace/lateral/; superseded by boundary.py; E5c should switch airfield.py to boundary.py and delete the legacy classes
-- Latest-release discovery fires ~30 concurrent requests
-- Pickle cache at ~/.cache/eaip-lib can break across code changes; no expiry
-- ppr is hardcoded False
-- Exclusions that live in remarks, not boundary_text: BELFAST TMA 1 ('But excluding the Belfast CTR'), BRIZE NORTON CTR ('excluding any Airspace which is within the ATZ of Oxford Aerodrome'). exclusions is therefore incomplete until E8 decides whether to carry remarks across as a free-text note or turn them into exclusions entries.
-- L975 Crossing Area remarks (fixture lines 14843, 14878, 14920) say 'bounded by straight lines joining ...'; check in E6 or E8 whether these records describe a different shape.
-- caa-map follow-up (separate repo): AGL/FL/UNL/AUP in danger_area_map_data, rotation sign visual check at STN, blank squawk, and 259/413 airspace entries whose `frequency` is now '' (chart prints nothing for ACC-first records; `frequency_eaip` keeps the eAIP pick)
+- Legacy `eaip/airspace/lateral/` classes (`Line`, `Arc`, `Parallel`, `Circle`) are still present and imported by
+  `eaip/airspace/airspace.py`, which `eaip/airfield.py` uses. `Line.end` still reads the next lateral line. The export
+  path uses `boundary.py`/`parse_ad2_boundary`, but E5c did not switch `airfield.py` or delete these classes. Still applies.
+- Latest-release discovery still fires one request per day of the current month concurrently
+  (`eaip/__init__.py:__get_current_version`, ~30 requests); E3b remains open. Still applies.
+- The pickle cache at `~/.cache/eaip-lib` can break across code changes and has no expiry (`eaip/__init__.py`). Still
+  applies; the fetched-HTML cache is a separate repo-local `.cache/eaip-lib/<date>/`.
+- `Airfield.ppr` is still hardcoded `False` (`eaip/airfield.py`). Still applies.
+- Exclusions held in remarks are still unread: BELFAST TMA 1 ('But excluding the Belfast CTR') and BRIZE NORTON CTR
+  ('excluding any Airspace which is within the ATZ of Oxford Aerodrome') have `exclusions == []`; `parse_boundaries`
+  sees only `boundary_text`. Open.
+- L975 Crossing Area shape check remains open: fixture remarks (lines 14843, 14878, 14920) say 'bounded by straight
+  lines joining ...'; E6/E8 did not resolve whether they describe a different shape.
+- ABERDEEN CTA 3 is open: the live 2026-11-26 ENR-2.1 markup leaves an incomplete arc (`radiuscentred onto`); the
+  record is skipped and reported in `enr_failures.json`. A straight-edge theory is unverified; do not guess a radius
+  or centre.
+- CTR frequency and squawk are open: AD 2.17 CTRs export empty `frequency`/`frequency_eaip`, and every exported
+  airspace entry has an empty `squawk` (ENR-2.1 carries no machine-readable squawk).
+- UNL/AUP danger and restricted areas are open: E8f sends 227 `As Per AUP / UUP` and 43 `UNL` records (42 Danger,
+  1 Restricted) to `danger_skipped.json`, so only 225 records (177 Danger, 46 Restricted, 2 Prohibited) are exported.
+- Prestwick CTA 1-6 frequency is unverified: the chart rule predicts 129.455 over the eAIP 124.630 and
+  `frequency_verified` is False (E8d/E8e).
+- E9 (MATZ/VRP sources) and E3b (wire AIRAC arithmetic) remain open.
+- caa-map follow-up (separate repo): omit the 259/413 ENR airspace records whose `frequency` is `''` (the chart prints
+  nothing for ACC-first records; `frequency_eaip` keeps the eAIP pick); check blank `squawk` labels and the rotation-sign
+  render at STN; dangerous-area rendering is now FT ALT/FL only (AGL/UNL/AUP are skipped, see above).
 
 ## Tasks
 
@@ -53,12 +72,18 @@ Check: 416/419 parse; only LONDON UIR, SCOTTISH UIR and LONDON GATWICK CTA fail;
 Files: eaip/airspace/boundary.py, tests. Handle the "but excluding" sentence (LONDON GATWICK CTA) and resolve
 "Same extent as" (LONDON UIR, SCOTTISH UIR). Daventry record if still failing.
 
-### E5c [ ] ATZ boundaries from AD 2.17
-Files: eaip/airspace/boundary.py, eaip/airfield.py, tests. Parse AD 2.17 ATZ text with the same parser.
+### E5c [ ] AD 2.17 ATZ boundaries and compass-worded arcs (partial)
+Files: eaip/airspace/boundary.py, eaip/export.py, tests. Parse AD 2.17 ATZ text with the same parser.
 Compass-worded arcs ("thence south/north by the arc") must be resolved by matching the word to the arc's
-initial tangent (direction of travel at the arc start), NOT by mapping south/north to clockwise; Redhill ATZ
-in tests/fixtures/EG-AD-2.EGKR.html is the test case.
-Check: Redhill ATZ parses, closes, stays within 0.1 NM of 2 NM, and its clockwise sweep is monotonic.
+initial tangent (direction of travel at the arc start), NOT by mapping south/north to clockwise.
+
+Done: `parse_ad2_boundary` parses AD 2.17 circle prose and vertex/arc text; `export_ad2_airspaces` exports
+CTR/ATZ rows, and `tests/test_export_ad2.py` has REDHILL ATZ (closed, on the 2 NM arc) plus Gatwick CTR/ATZ.
+
+Not done: compass-worded arcs still raise `BoundaryError` (`test_unknown_direction_word_raises`), and there is
+no Redhill compass-arc test. The saved EGKR AD 2.17 Redhill row uses "thence clockwise ..."; the compass wording
+in that fixture is outside 2.17, so the stated test case does not exercise the rule. `eaip/airfield.py` was not
+switched to boundary.py; the legacy lateral classes remain (Known issues).
 
 ### E6a [x] ENR-5.1 danger, prohibited, restricted areas: raw records
 Files: new eaip/enr51.py, new tests/test_enr51.py.
@@ -96,7 +121,7 @@ Done: `eaip.export.write_airspace_files` writes 382 CTA, 1 CTR and 39 TMA entrie
 
 ### E8b [x] JSON export: danger and navaids
 Files: extend eaip/export.py, tests. danger.json: export 1035 records whose upper limit has digits (ALT 315, AGL 661, FL 59), limits as printed with 'FL 195' -> 'FL195'; the 272 UNL/AUP records go to danger_skipped.json with reason; extra keys section, approximate (bool), source; follow-up task in caa-map to make the renderer handle AGL/FL/UNL/AUP. vors.json: only the 21 rows with a VOR component (20 VOR/DME + PTH); id, location, frequency as str(value) e.g. '114.3', dme = 'DME' in components, rotation = -(declination if present else magnetic_variation) with the sign in one constant; sanity-check CPT and BIG against the old file.
-Done: `eaip.export.write_danger_vors_files` writes 1035 danger entries + 272 skipped (227 AUP, 45 UNL) and 21 VORs + 33 skipped (31 DME, 2 NDB); suite 118/118.
+Done: `eaip.export.write_danger_vors_files` writes 1035 danger entries + 272 skipped (227 AUP, 45 UNL) and 21 VORs + 33 skipped (31 DME, 2 NDB); suite 118/118. E8f later reduced danger to 225 exported + 1082 skipped; the 1035/272 figures are the pre-E8f state.
 
 ### E8c [x] ENR-2.1 frequency selection and danger ident labels
 Files: eaip/enr21.py, eaip/export.py, tests, scripts/frequency_check.py.
@@ -140,3 +165,76 @@ Done: the ENR-5.1 note (fixture line 16178) says idents starting `EGRnU` (n = on
 
 ### E9 [ ] Investigate MATZ and VRP sources
 Research only, no code: report where MATZ and VRPs are published and whether NATS eAIP has them.
+
+### E10 [x] Arc endpoints on the published vertices
+Files: eaip/airspace/boundary.py, tests/test_boundary.py.
+Done: `_arc_points` interpolates the sampled radius from the centre-to-start distance to the centre-to-end
+distance across the sweep, capped at the stated radius, so arcs pass through both printed endpoints without
+make_valid/buffer(0).
+Evidence: commit af99aa2; tests `test_arc_published_endpoints_are_exact`,
+`test_arc_radius_interpolates_between_unequal_endpoint_distances` and
+`test_arc_boundaries_with_off_radius_endpoints_are_simple`; PROGRESS 2026-11-30 reports 169/169 tests, the five
+self-intersections gone, 115 boundaries changed (max 154.782 m, ESKMEALS) and polycheck 0 bad.
+
+### E11a [x] Sequential eAIP fetch into an AIRAC cache
+Files: eaip/fetch.py, tests/test_fetch.py.
+Done: `page_urls`/`page_url`/`page_filename` for the menu, ENR-2.1/4.1/5.1 and `AD-2.<ICAO>`; `resolve_date`
+uses `airac_effective_date()` and refuses explicit non-AIRAC dates; `fetch_pages` is synchronous with injectable
+opener/sleep, one request at a time, 2.0 s delay, limit/force, atomic `.part` + `os.replace`, a
+`looks_like_page` validity gate, merged `manifest.json` and per-run `fetch_failures.json`; no retries, and
+403/429 abort.
+Evidence: commit 64bf50f; `tests/test_fetch.py` has 41 tests.
+
+### E11b [x] Fetch command and menu discovery
+Files: scripts/fetch_eaip.py, eaip/fetch.py, tests/test_fetch_cli.py.
+Done: `parse_menu_icaos` returns 116 sorted fixture codes; the CLI has `--date`, repeatable `--icao`,
+`--pages ad2|enr|all`, `--limit`, `--delay` (minimum 1.0), `--force`, `--dry-run` and `--cache-root`; the menu
+is read first only when AD 2 discovery is needed; dry-run writes nothing; exits 0/1/2.
+Evidence: commit b93154e; `tests/test_fetch_cli.py` has 13 tests; PROGRESS 2026-11-30 reports 223/223 then.
+
+### E11c [x] Export from the fetched page cache
+Files: scripts/export_all.py, tests/test_export_all.py.
+Done: `--date`/`--pages-dir` (mutually exclusive), `--cache-root` and `--out-dir`; prints the page directory
+and AD 2 count; warns on a missing, unreadable or mismatched `manifest.json`; isolates AD 2 page/row failures
+in `ad2_failures.json` and exits 1 after all other output is written.
+Evidence: commit 88cb76d; `tests/test_export_all.py` has 10 tests; the live 2026-11-26 run reads 116 AD 2 pages
+with 0 failures.
+
+### E11d [x] Require every ENR page in the chosen page directory
+Files: scripts/export_all.py, .gitignore.
+Done: removed the ENR fixture fallback for `--date`/`--pages-dir`; a missing required ENR page raises before
+output, naming the page and directory. `out-live/` is gitignored.
+Evidence: `_read_enr_documents` raises `FileNotFoundError`; `.gitignore` contains `out-live/`; PROGRESS
+2026-12-01 reports 232/232.
+
+### E12 [x] Remove deleted eAIP amendment content
+Files: eaip/amendments.py, eaip/__init__.py, eaip/enr21.py, eaip/enr41.py, eaip/enr51.py, eaip/fetch.py,
+tests/test_amendments.py.
+Done: `remove_noncurrent_amendments` drops `AmdtDeletedAIRAC` and keeps `AmdtInsertedAIRAC`; ENR-2.1/4.1/5.1,
+AD 2 and both menu parsers use it.
+Evidence: commit 8b8c55e; `tests/test_amendments.py` has 10 tests; PROGRESS reports the default export unchanged.
+
+### E13 [x] Isolate ENR-2.1 boundary failures
+Files: eaip/export.py, scripts/export_all.py, tests/test_export_enr_failures.py.
+Done: `export_airspaces` accepts `(name, message)` boundary failures and skips only those, recording
+`enr_failures` (name, row_id, error, collapsed boundary text); `export_all.py` writes `enr_failures.json` and
+prints each skipped record; non-boundary errors still abort.
+Evidence: commit 31f377b; `tests/test_export_enr_failures.py` has 8 tests; the live 2026-11-26 export has exactly
+ABERDEEN CTA 3 (row 1390) in `enr_failures.json`.
+
+### E14 [x] Numbered and compass-suffixed CTRs from AD 2.17
+Files: eaip/export.py, tests/test_export_ad2.py.
+Done: AD 2.17 names ending in CTR, or CTR followed by a number or NORTH/SOUTH, export with the full printed name;
+TMZ, RMZ and flying zones stay skipped. Repeated AD 2.17 rows are exported once only when name, boundary, limits
+and class match (ATZ: name and boundary); differences raise.
+Evidence: commit 9740ee8; 10 tests added; live 2026-11-26 has ctrs 34 (was 25) and atzs 106.
+
+### E15 [x] Duplicate-name guard in parse_boundaries and plan update
+Files: eaip/airspace/boundary.py, tests/test_boundary.py, PLAN.md.
+Done: `parse_boundaries` materialises records and raises `ValueError` (not `BoundaryError`) before parsing when
+names repeat, naming each duplicate and its row_ids (`None` when absent). The ENR-2.1 fixture (419
+records) and the 2026-11-26 cache ENR-2.1 (420 records) each have all-unique names; callers are
+`eaip/export.py`, `scripts/frequency_check.py` and the tests.
+Evidence: new tests `test_duplicate_names_raise_before_parsing` and
+`test_duplicate_names_raise_from_a_generator`; suite 261/261; default `out/` byte-identical; live 2026-11-26
+`out-live/` byte-identical, exit 1 only for ABERDEEN CTA 3; code/test `git diff --stat` +19/+30 before this plan edit.

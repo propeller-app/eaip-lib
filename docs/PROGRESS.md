@@ -145,3 +145,10 @@
 - Done: repeated AD 2.17 rows are exported once only when name, boundary, upper limit, lower limit and class match (ATZ: name/boundary); differing rows raise with the differing fields and both sources, never a guess. `CHANNEL ISLANDS CTR NORTH/SOUTH` are identical on EGJA/EGJB/EGJJ and kept once from EGJA; ENR 2.1 has only `BRIZE NORTON CTR`, no overlap.
 - Tests: 10 added in `tests/test_export_ad2.py`; 259/259 OK. Default export `out/` byte-identical (fixtures have no such rows).
 - Live 2026-11-26: exit 1 with only ABERDEEN CTA 3 in `enr_failures.json`; ctrs 34 (was 25), atzs 106 unchanged, 9 AD 2.17 rows still skipped (5 RMZ rows, 3 TMZ rows incl. LONDON CTR TMZ, 1 flying zone); ctrs/atzs polygon check 0 problems. `git diff --stat`: export.py +89/-5, test_export_ad2.py +132.
+
+## 2026-12-01 (E15)
+- Done: `parse_boundaries` now materialises records and raises `ValueError` (not `BoundaryError`) before parsing when names repeat, naming each duplicate and its row_ids (`None` when missing/None); ENR-2.1 fixture 419/419 unique and the 2026-11-26 cache 420/420 unique.
+- Tests: two new tests in `tests/test_boundary.py` (guard before parsing with patched parser; duplicate names in a generator); suite 261/261 OK.
+- PLAN: added E10, E11a-d and E12-E15 with commit/test evidence; annotated E8b with post-E8f counts; E5c stays open (AD 2.17 ATZ export done, compass-worded arcs not, no Redhill compass-arc test, legacy lateral classes still imported); checked every Known issues line and recorded the open items.
+- Result: default `out/` JSON byte-identical; live 2026-11-26 `out-live/` byte-identical, exit 1 only for ABERDEEN CTA 3.
+- Next: decide ABERDEEN CTA 3, compass-worded arcs, E3b and E9. Issues: none new beyond the recorded open items.

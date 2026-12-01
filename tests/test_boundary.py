@@ -2,6 +2,7 @@ import math
 import pathlib
 import re
 import unittest
+from unittest import mock
 
 from eaip.airspace.boundary import (BoundaryError, _ARC_RE, _COORD_RE,
                                     _coordinate, _distance_nm, circle_points,
@@ -392,6 +393,35 @@ class TestBoundary(unittest.TestCase):
         with_origin = {name for name, boundary in parsed.items()
                        if boundary['origin'] is not None}
         self.assertEqual(with_origin, {'LONDON UIR', 'SCOTTISH UIR'})
+
+    def test_duplicate_names_raise_before_parsing(self):
+        records = [
+            {'name': 'DUP', 'row_id': 7, 'boundary_text': 'not a boundary'},
+            {'name': 'KEEP', 'row_id': 2,
+             'boundary_text': '510000N 0000000W - 511000N 0000000W - 510000N 0000000W'},
+            {'name': 'DUP', 'row_id': None,
+             'boundary_text': '510000N 0000000W - 511000N 0000000W - 510000N 0000000W'},
+            {'name': 'DUP',
+             'boundary_text': '510000N 0000000W - 511000N 0000000W - 510000N 0000000W'},
+        ]
+        with mock.patch('eaip.airspace.boundary.parse_boundary',
+                        side_effect=AssertionError('parsing started')):
+            with self.assertRaises(ValueError) as caught:
+                parse_boundaries(records)
+
+        self.assertNotIsInstance(caught.exception, BoundaryError)
+        message = str(caught.exception)
+        self.assertIn('DUP', message)
+        self.assertIn('7', message)
+        self.assertIn('None', message)
+        self.assertNotIn('KEEP', message)
+
+    def test_duplicate_names_raise_from_a_generator(self):
+        base = '510000N 0000000W - 511000N 0000000W - 510000N 0000000W'
+        records = ({'name': name, 'row_id': row_id, 'boundary_text': base}
+                   for name, row_id in (('SAME', 1), ('OTHER', 2), ('SAME', 3)))
+        with self.assertRaisesRegex(ValueError, r"SAME.*row_ids: 1, 3"):
+            parse_boundaries(records)
 
     def test_same_extent_missing_target_fails(self):
         parsed, failed = parse_boundaries([

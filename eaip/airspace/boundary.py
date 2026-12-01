@@ -378,6 +378,9 @@ def parse_boundaries(
     Remarks are not read; this function only sees ``name`` and
     ``boundary_text``.
 
+    Results are keyed by record name, so duplicate names would silently
+    overwrite each other. They are rejected before any boundary is parsed.
+
     :param records: Records with ``name`` and ``boundary_text`` keys.
     :return: ``(parsed, failed)``. ``parsed`` maps a record name to
         ``{'name': str, 'points': [{lat, lng}], 'exclusions': [str],
@@ -385,7 +388,23 @@ def parse_boundaries(
         usually empty, and ``origin`` is the ``Same extent as ...`` sentence
         when the points were copied from another record. ``failed`` is a list
         of ``(name, error message)`` in input order.
+    :raises ValueError: If two records share a name. The message lists each
+        duplicate name and its ``row_id`` values (``None`` when absent).
     """
+    records = list(records)
+
+    row_ids = {}
+    for record in records:
+        row_ids.setdefault(record['name'], []).append(record.get('row_id'))
+    duplicates = {name: ids for name, ids in row_ids.items() if len(ids) > 1}
+    if duplicates:
+        details = '; '.join(
+            '{} (row_ids: {})'.format(
+                name, ', '.join('None' if row_id is None else str(row_id)
+                                for row_id in ids))
+            for name, ids in duplicates.items())
+        raise ValueError(f'duplicate record names: {details}')
+
     order = []
     results = {}
     failure_messages = {}
