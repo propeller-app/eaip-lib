@@ -48,7 +48,6 @@ _FMC_PAREN_CODE_RE = re.compile(r'\(\s*(\d{4})\b[^)]*\)')
 _FMC_LISTENING_FREQUENCY_RE = re.compile(
     r'listening\s+watch\s+(?:only\s+)?on\b.{0,200}?(\d{3}\.\d{3})',
     re.IGNORECASE | re.DOTALL)
-_AD218_FREQUENCY_RE = re.compile(r'(?<!\d)(\d{3}\.\d{3})(?!\d)')
 
 # Records whose chart frequency James checked against the CAA 1:500 000 chart
 # (E8d). The chart values and MATCH/DIFFER/NONE kinds live in
@@ -78,30 +77,9 @@ CHART_VERIFIED_RECORDS = frozenset(
        for n in (1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 16, 17, 18)]
     + [f'STRUMBLE CTA {n}' for n in (3, 4)])
 
-# AD 2 CTRs whose chart frequency James checked against the CAA 1:500 000
-# chart (E18). The chart value is the FMC listening frequency unless the
-# override table below says otherwise; this set only records what was checked.
-AD2_CHART_VERIFIED_CTRS = frozenset([
-    'BOURNEMOUTH CTR', 'SOUTHAMPTON CTR', 'LONDON GATWICK CTR',
-    'SOUTHEND CTR 1', 'SOUTHEND CTR 2', 'SOUTHEND CTR 3',
-    'MANCHESTER CTR', 'EAST MIDLANDS CTR 1', 'EAST MIDLANDS CTR 2',
-    'LONDON LUTON CTR', 'LONDON STANSTED CTR', 'BRISTOL CTR',
-    'LONDON/CITY CTR', 'FARNBOROUGH CTR 1', 'FARNBOROUGH CTR 2',
-])
-
-# Chart values that differ from the AD 2.22 FMC default, keyed by the printed
-# AD 2.17 CTR name. ``frequency`` is MHz, a slash pair exactly as the chart
-# prints it, or '' when the chart shows none. ``squawk`` is the chart code, or
-# None to keep the FMC default. Every non-empty frequency must also appear in
-# AD 2.18 of a member page; otherwise it is left blank and reported.
-_AD2_CTR_OVERRIDES = {
-    'LONDON/CITY CTR': ('125.625/133.455', ''),
-    'LONDON CTR': ('', ''),
-    'FARNBOROUGH CTR 1': ('', ''),
-    'FARNBOROUGH CTR 2': ('', ''),
-    'CHANNEL ISLANDS CTR NORTH': (125.205, None),
-    'CHANNEL ISLANDS CTR SOUTH': (125.205, None),
-}
+# Chart-specific AD 2 CTR rules (overrides, verified flags, primary-squawk
+# only) were removed in E19; the full table and its rules are preserved in
+# ~/caa-map/trial-new/e19-chart-rules.txt and belong in caa-map.
 
 
 def _route(name: str) -> typing.Optional[str]:
@@ -609,68 +587,85 @@ def _dedupe_ad2(entries: typing.List[dict], target: str) -> typing.List[dict]:
     return unique
 
 
-def _ad218_frequencies(airfield: typing.Any) -> typing.Set[float]:
+def _fmc_frequency_string(value: typing.Any) -> str:
     """
-    Every MHz value printed anywhere in an aerodrome's AD 2.18 table.
+    The FMC listening frequency as an ``xxx.xxx`` string, or ``''``.
     """
-    data = ((getattr(airfield, 'data', {}) or {}).get('2.18') or {}).get(
-        'data') or []
-    return {
-        float(match.group(1))
-        for row in data[2:]
-        for cell in row
-        for match in _AD218_FREQUENCY_RE.finditer(str(cell or ''))
-    }
+    if value == '' or value is None:
+        return ''
+    return f'{float(value):.3f}'
 
 
-def _override_frequency_values(value: typing.Any) -> typing.List[float]:
+def _squawk_codes(printed: str) -> typing.List[str]:
     """
-    The MHz values in an override: one float, or both sides of a slash pair.
+    The printed squawk codes in document order; empty when there are none.
     """
-    parts = str(value).split('/')
-    return [float(part) for part in parts if part.strip()]
+    return printed.split('/') if printed else []
 
 
-def _apply_ad2_ctr_overrides(
+def _fmc_names_ctr(text: str, name: str) -> bool:
+    """
+    Whether an FMC section names this exact CTR designation.
+
+    Case, spacing and punctuation are ignored, so ``LONDON/CITY CTR`` matches
+    ``London City CTR``. A section naming only a neighbouring CTR or a CTA
+    does not qualify.
+    """
+    def tokens(value: str) -> str:
+        return ' '.join(
+            re.sub(r'[^a-z0-9]+', ' ', value.casefold()).split())
+
+    return bool(text) and tokens(name) in tokens(text)
+
+
+def _set_ad2_ctr_frequency_and_squawk(
+        entry: dict,
+        frequency: typing.Any,
+        printed_squawk: str,
+) -> None:
+    """
+    Set the eAIP frequency/squawk fields on an AD 2 CTR entry.
+
+    ``frequency`` and ``squawk`` repeat the eAIP values for caa-map
+    compatibility; ``squawk_codes`` keeps every printed code in order.
+    """
+    entry['frequency'] = _fmc_frequency_string(frequency)
+    entry['frequency_eaip'] = entry['frequency']
+    entry['squawk_eaip'] = printed_squawk
+    entry['squawk_codes'] = _squawk_codes(printed_squawk)
+    entry['squawk'] = printed_squawk
+
+
+def _apply_shared_ctr_fmc(
         entries: typing.List[dict],
         members: typing.Mapping[str, typing.List[str]],
-        ad218: typing.Mapping[str, typing.Set[float]],
-) -> typing.List[dict]:
+        fmc_pages: typing.Mapping[str, typing.Dict[str, typing.Any]],
+) -> None:
     """
-    Apply the checked chart overrides and validate their AD 2.18 frequencies.
+    Use FMC values for a shared CTR only from a page whose section names it.
 
-    A non-empty override frequency is used only when every MHz value in it
-    appears in AD 2.18 on at least one page that prints the same CTR. If not,
-    the chart frequency is left blank and a report entry explains why.
-    ``squawk`` is overridden only when the table gives a value; ``None`` keeps
-    the FMC default. Returns the report entries.
+    A CTR printed on more than one aerodrome page takes its frequency and
+    squawk from the first member page in filename order whose AD 2.22 FMC
+    section names that CTR. Sections that name only a neighbouring CTR or a
+    CTA do not qualify. If no member page qualifies, both values stay blank;
+    the eAIP is never guessed from another page.
     """
-    reports = []
     for entry in entries:
-        override = _AD2_CTR_OVERRIDES.get(entry['name'])
-        if override is None:
+        pages = list(dict.fromkeys(members.get(entry['name']) or []))
+        if len(pages) < 2:
             continue
-        frequency, squawk = override
-        if frequency != '':
-            available = set()
-            for icao in members.get(entry['name']) or []:
-                available.update(ad218.get(icao) or set())
-            missing = [
-                value for value in _override_frequency_values(frequency)
-                if value not in available
-            ]
-            if missing:
-                reports.append({
-                    'name': entry['name'],
-                    'frequency': frequency,
-                    'reason': 'override frequency not in AD 2.18',
-                })
-                frequency = ''
-        entry['frequency'] = frequency
-        entry['frequency_on_chart'] = frequency != ''
-        if squawk is not None:
-            entry['squawk'] = squawk
-    return reports
+        chosen = None
+        for icao in pages:
+            page = fmc_pages.get(icao) or {}
+            text = page.get('text') or ''
+            if text and _fmc_names_ctr(text, entry['name']):
+                chosen = page
+                break
+        if chosen is None:
+            _set_ad2_ctr_frequency_and_squawk(entry, '', '')
+        else:
+            _set_ad2_ctr_frequency_and_squawk(
+                entry, chosen['frequency'], chosen['squawk_eaip'])
 
 
 def export_ad2_airspaces(
@@ -684,24 +679,24 @@ def export_ad2_airspaces(
     MIDLANDS CTR 1`` or ``CHANNEL ISLANDS CTR NORTH``; its full printed name is
     kept. TMZ, RMZ and flying-zone rows (including ``LONDON CTR TMZ``) are not
     CTRs. A CTR entry has the same keys as an ENR-2.1 CTR entry plus
-    ``squawk_eaip``. ``frequency`` is the FMC listening frequency when the
-    AD 2.22 section applies to the CTR, otherwise the checked chart override
-    or ``''``; a slash pair is kept as a string exactly as the chart prints
-    it. ``frequency_eaip`` is that same FMC listening frequency (``''`` when
-    the section gives none or does not apply); ``frequency_on_chart`` says
-    whether the final chart frequency is non-empty. ``squawk`` is the first
-    (primary) printed code while ``squawk_eaip`` keeps the full printed pair.
-    ``frequency_verified`` is True only for the CTRs in
-    :data:`AD2_CHART_VERIFIED_CTRS`. An ATZ entry has only ``name``,
-    ``boundary`` and ``source``. ``source`` is ``'<ICAO> AD 2.17'``.
+    ``squawk_eaip`` and ``squawk_codes``, but without ``frequency_on_chart``
+    and ``frequency_verified``. ``frequency_eaip`` is the FMC listening
+    frequency as an ``xxx.xxx`` string (``''`` when the section gives none or
+    does not apply) and ``frequency`` repeats it for caa-map compatibility.
+    ``squawk_eaip`` keeps every printed code (for example ``7366/7367``),
+    ``squawk_codes`` lists them in printed order and ``squawk`` repeats
+    ``squawk_eaip``. An ATZ entry has only ``name``, ``boundary`` and
+    ``source``. ``source`` is ``'<ICAO> AD 2.17'``.
 
     The same row can be printed on several member aerodromes' pages. Rows that
     share a name are exported once, from the first page in filename order, only
     when name, boundary points, upper limit, lower limit and class all match
     (ATZ rows have name and boundary only). If same-named rows differ, the
-    differences are raised and nothing is picked. An override frequency is
-    checked against AD 2.18 on every member page; if it is missing, the chart
-    frequency is left blank and the reason is returned in ``reports``.
+    differences are raised and nothing is picked. A CTR printed on more than
+    one member page takes its FMC frequency and squawk only from the first
+    member page whose AD 2.22 section names that CTR; a section naming only a
+    neighbouring CTR or a CTA does not qualify, and if no member page names it
+    both values stay blank.
 
     A page that cannot be parsed (including a page with no AD 2.17 table) is
     reported in ``skipped`` and ``failures`` under the fixture filename, with
@@ -713,17 +708,15 @@ def export_ad2_airspaces(
 
     :param pages: Mapping of fixture filename to AD-2 HTML text.
     :return: ``{'ctrs': [...], 'atzs': [...], 'skipped': [{'name', 'reason',
-        'icao'}], 'failures': [{'name', 'reason', 'icao'}], 'reports':
-        [{'name', 'frequency', 'reason'}]}`` in filename and document order.
-        Every failed page or row is in ``failures``; every skipped or failed
-        row is in ``skipped``; an unusable override frequency is in
-        ``reports``.
+        'icao'}], 'failures': [{'name', 'reason', 'icao'}]}`` in filename and
+        document order. Every failed page or row is in ``failures``; every
+        skipped or failed row is in ``skipped``.
     """
     result = {
-        'ctrs': [], 'atzs': [], 'skipped': [], 'failures': [], 'reports': [],
+        'ctrs': [], 'atzs': [], 'skipped': [], 'failures': [],
     }
     members = {}
-    ad218 = {}
+    fmc_pages = {}
 
     def fail(name: str, reason: str, icao: str) -> None:
         result['skipped'].append({
@@ -741,14 +734,20 @@ def export_ad2_airspaces(
                 pages[filename], _AD2_EAIP_DATE)
             icao = airfield.icao
             rows = airfield.data['2.17']['data'] or []
-            ad218[icao] = _ad218_frequencies(airfield)
         except Exception as error:  # noqa: BLE001 - report the page by name
             fail(filename, f'page failed to parse: {error}',
                  _ad2_icao(filename))
             continue
 
+        text = _fmc_section_text(pages[filename])
         frequency = _ad2_fmc_frequency(pages[filename])
         squawk, squawk_eaip = _ad2_fmc_squawks(pages[filename])
+        fmc_pages[icao] = {
+            'text': text,
+            'frequency': _fmc_listening_frequency(text) if text else '',
+            'squawk': squawk,
+            'squawk_eaip': squawk_eaip,
+        }
         for index, row in enumerate(rows[2:], start=3):
             designation = f'{filename} row {index}'
             try:
@@ -788,15 +787,13 @@ def export_ad2_airspaces(
                     'lower_limit': lower_limit,
                     '_class': _single_class(
                         str(airspace.class_), designation),
-                    'frequency': frequency,
-                    'frequency_eaip': frequency,
-                    'frequency_on_chart': frequency != '',
-                    'frequency_verified': (
-                        designation in AD2_CHART_VERIFIED_CTRS),
+                    'frequency': _fmc_frequency_string(frequency),
+                    'frequency_eaip': _fmc_frequency_string(frequency),
                     'frequency_annotation': '',
                     'frequency_ambiguous': False,
-                    'squawk': squawk,
+                    'squawk': squawk_eaip,
                     'squawk_eaip': squawk_eaip,
+                    'squawk_codes': _squawk_codes(squawk_eaip),
                     'boundary': points,
                     'band_index': 0,
                     'frequencies': [],
@@ -810,8 +807,7 @@ def export_ad2_airspaces(
 
     result['ctrs'] = _dedupe_ad2(result['ctrs'], 'ctrs')
     result['atzs'] = _dedupe_ad2(result['atzs'], 'atzs')
-    result['reports'] = _apply_ad2_ctr_overrides(
-        result['ctrs'], members, ad218)
+    _apply_shared_ctr_fmc(result['ctrs'], members, fmc_pages)
     return result
 
 
@@ -829,9 +825,8 @@ def merge_ad2_airspaces(
     :param enr_result: Result of :func:`export_airspaces`.
     :param ad2_result: Result of :func:`export_ad2_airspaces`.
     :return: A new dict with ``ctas``, ``ctrs``, ``tma``, ``atzs``,
-        ``skipped``, ``failures`` (AD-2), ``reports`` (unusable override
-        frequencies) and ``enr_failures`` (ENR-2.1 boundary) lists. ENR
-        entries are not copied or modified.
+        ``skipped``, ``failures`` (AD-2) and ``enr_failures`` (ENR-2.1
+        boundary) lists. ENR entries are not copied or modified.
     """
     merged = {
         'ctas': list(enr_result.get('ctas') or []),
@@ -840,7 +835,6 @@ def merge_ad2_airspaces(
         'atzs': list(ad2_result.get('atzs') or []),
         'skipped': list(enr_result.get('skipped') or []),
         'failures': list(ad2_result.get('failures') or []),
-        'reports': list(ad2_result.get('reports') or []),
         'enr_failures': list(enr_result.get('enr_failures') or []),
     }
 
