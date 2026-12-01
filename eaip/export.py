@@ -4,6 +4,9 @@ import os
 import re
 import typing
 
+from bs4 import BeautifulSoup
+
+from eaip.amendments import remove_noncurrent_amendments
 from eaip.airspace.boundary import (BoundaryError, parse_ad2_boundary,
                                     parse_boundaries)
 from eaip.enr21 import parse_enr21
@@ -30,6 +33,15 @@ _UPPER_LIMIT_RE = re.compile(r'Upper limit:\s*(.+)', re.IGNORECASE)
 _LOWER_LIMIT_RE = re.compile(r'Lower limit:\s*(.+)', re.IGNORECASE)
 _CLASS_SPLIT_RE = re.compile(r'[^A-Za-z]+')
 _AD2_FILENAME_RE = re.compile(r'^EG-AD-2\.([A-Za-z0-9]+)\.html$')
+# The FMC paragraph is found by heading text, never by its section number:
+# the number changes between aerodromes (AD 2.22.4 to AD 2.22.15).
+_FMC_HEADING_RE = re.compile(r'frequency\s+monitoring\s+code',
+                             re.IGNORECASE)
+_FMC_SECTION_ID_RE = re.compile(r'-AD-2\.22\.\d+$')
+_FMC_CODE_CONTEXT_RE = re.compile(
+    r'(?:\bSSR\s+code|\bcode|\bselect(?:ing)?|\bdisplaying|\bsquawking)'
+    r'\s+(?:SSR\s+)?(?:code\s+)?(\d{4})\b', re.IGNORECASE)
+_FMC_PAREN_CODE_RE = re.compile(r'\(\s*(\d{4})\b[^)]*\)')
 
 # Records whose chart frequency James checked against the CAA 1:500 000 chart
 # (E8d). The chart values and MATCH/DIFFER/NONE kinds live in
@@ -388,6 +400,90 @@ def _ad2_icao(filename: str) -> str:
     return match.group(1).upper() if match is not None else ''
 
 
+def _fmc_section_text(html: str) -> str:
+    """
+    The whitespace-normalised AD 2.22 Frequency Monitoring Code section.
+
+    The section is found by the heading text (``Frequency Monitoring Code``,
+    optionally followed by ``(FMC)``), not by its changing subsection number.
+    Amendment markup is removed first, so deleted codes and text are absent.
+    """
+    soup = remove_noncurrent_amendments(
+        BeautifulSoup(html, 'html.parser'))
+    sections = []
+    for heading in soup.find_all(['h4', 'h5', 'h6']):
+        heading_text = ' '.join(heading.get_text(' ', strip=True).split())
+        if _FMC_HEADING_RE.search(heading_text) is None:
+            continue
+        section = heading.find_parent('div', id=_FMC_SECTION_ID_RE)
+        if section is None:
+            section = heading.parent
+        sections.append(
+            ' '.join(section.get_text(' ', strip=True).split()))
+    return ' '.join(sections)
+
+
+def _fmc_codes(text: str) -> typing.List[str]:
+    """
+    Every four-digit code named in the FMC section, in printed order.
+
+    Only code contexts (``SSR code``, ``code``, ``select``, ``displaying``,
+    ``squawking``) and a code in parentheses count, so heights, radii, years
+    and frequencies elsewhere in the section are not mistaken for squawks.
+    """
+    found = []
+    for pattern in (_FMC_CODE_CONTEXT_RE, _FMC_PAREN_CODE_RE):
+        for match in pattern.finditer(text):
+            found.append((match.start(1), match.group(1)))
+    codes = []
+    for _, code in sorted(found):
+        if code not in codes:
+            codes.append(code)
+    return codes
+
+
+def _fmc_applies_to_ctr(text: str) -> bool:
+    """
+    Whether an FMC section's named airspace includes the page's CTR.
+
+    A section that names a CTA but no CTR is limited to that CTA, so it does
+    not apply to the CTR; EGLF prints 4572 for Farnborough CTA 8 and 9 only.
+    Sections that name a CTR, or only ``controlled airspace``/``Class D``,
+    apply to the aerodrome's CTRs.
+    """
+    has_cta = re.search(r'\bCTA\b', text, re.IGNORECASE) is not None
+    has_ctr = re.search(r'\bCTR\b', text, re.IGNORECASE) is not None
+    return not (has_cta and not has_ctr)
+
+
+def _ad2_fmc_squawk(html: str) -> str:
+    """
+    The FMC squawk for an AD-2 page, or ``''`` when none can be used.
+
+    The code comes only from the Frequency Monitoring Code section. One code
+    is returned as printed. Two codes are kept only when the section prints
+    them as a slash pair or as a code with a parenthetical second code, such
+    as ``7366 (7367 for student solo pilots)`` or ``5060/5067``; any other
+    combination is ambiguous and left blank. No code, or a section limited to
+    airspace that excludes the CTR, is also blank.
+    """
+    text = _fmc_section_text(html)
+    if not text or not _fmc_applies_to_ctr(text):
+        return ''
+    codes = _fmc_codes(text)
+    if len(codes) == 1:
+        return codes[0]
+    if len(codes) == 2:
+        first, second = codes
+        slash_pair = re.search(
+            rf'\b{first}\s*/\s*{second}\b', text) is not None
+        parenthetical = re.search(
+            rf'\b{first}\s*\(\s*{second}\b', text) is not None
+        if slash_pair or parenthetical:
+            return f'{first}/{second}'
+    return ''
+
+
 # Fields that must agree before repeated AD 2.17 rows are collapsed to one.
 # ``source`` is excluded: the same row is printed on each member aerodrome's
 # page, so the page it came from legitimately differs.
@@ -503,6 +599,7 @@ def export_ad2_airspaces(
                  _ad2_icao(filename))
             continue
 
+        squawk = _ad2_fmc_squawk(pages[filename])
         for index, row in enumerate(rows[2:], start=3):
             designation = f'{filename} row {index}'
             try:
@@ -547,7 +644,7 @@ def export_ad2_airspaces(
                     'frequency_verified': False,
                     'frequency_annotation': '',
                     'frequency_ambiguous': False,
-                    'squawk': '',
+                    'squawk': squawk,
                     'boundary': points,
                     'band_index': 0,
                     'frequencies': [],

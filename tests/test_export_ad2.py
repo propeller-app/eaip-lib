@@ -66,6 +66,18 @@ def _atz_row(name, centre='520000N 0010000W'):
     ]
 
 
+def _fmc_page(heading, paragraphs, before='', after=''):
+    """A small AD-2 page with an FMC section under ``heading``."""
+    body = ''.join(f'<p>{text}</p>' for text in paragraphs)
+    return (
+        '<html><body>'
+        f'<div id="EGZZ-AD-2.22.5"><h6>Other procedures</h6>{before}</div>'
+        f'<div id="EGZZ-AD-2.22.6"><h6>{heading}</h6>{body}</div>'
+        f'<div id="EGZZ-AD-2.22.7"><h6>More procedures</h6>{after}</div>'
+        '</body></html>'
+    )
+
+
 class TestExportAD2(unittest.TestCase):
 
     @classmethod
@@ -103,7 +115,7 @@ class TestExportAD2(unittest.TestCase):
         self.assertEqual(entry['lower_limit'], 'SFC')
         self.assertEqual(entry['frequency'], '')
         self.assertIs(entry['frequency_verified'], False)
-        self.assertEqual(entry['squawk'], '')
+        self.assertEqual(entry['squawk'], '7012')
         self.assertEqual(entry['source'], 'EGKK AD 2.17')
         self.assertEqual(entry['boundary'][0], entry['boundary'][-1])
 
@@ -158,6 +170,82 @@ class TestExportAD2(unittest.TestCase):
             self.assertEqual(result['atzs'], self.exported['atzs'])
             self.assertTrue(
                 (pathlib.Path(directory) / 'atzs.json').is_file())
+
+
+class TestAD2FrequencyMonitoringCode(unittest.TestCase):
+
+    def _export(self, page, rows):
+        with mock.patch('eaip.get_airfield_from_raw_html',
+                        return_value=_fake_airfield('EGZZ', rows)):
+            return export_ad2_airspaces({'EG-AD-2.EGZZ.html': page})
+
+    def test_code_from_heading_applies_to_every_ctr_on_the_page(self):
+        page = _fmc_page(
+            'Frequency Monitoring Code (FMC)',
+            ['Pilots outside the area may select SSR code 4572.'],
+            before='<p>Select code 1111 for something else.</p>',
+            after='<p>Select code 2222 for something else.</p>')
+        result = self._export(page, [
+            _ctr_row('TEST CTR 1'),
+            _ctr_row('TEST CTR 2', centre='530000N 0020000W'),
+        ])
+        self.assertEqual([entry['squawk'] for entry in result['ctrs']],
+                         ['4572', '4572'])
+
+    def test_code_outside_the_fmc_paragraph_is_not_used(self):
+        page = _fmc_page(
+            'Other procedures',
+            ['Select code 4572 for something else.'])
+        result = self._export(page, [_ctr_row('TEST CTR')])
+        self.assertEqual(result['ctrs'][0]['squawk'], '')
+
+    def test_two_printed_codes_are_kept_as_printed(self):
+        page = _fmc_page(
+            'Frequency Monitoring Code (FMC)',
+            ['Select SSR code 7366 (7367 for student solo pilots).',
+             'Whilst squawking 7366/7367, listen out.'])
+        result = self._export(page, [_ctr_row('TEST CTR')])
+        self.assertEqual(result['ctrs'][0]['squawk'], '7366/7367')
+
+    def test_two_codes_printed_separately_use_their_slash_form(self):
+        page = _fmc_page(
+            'Frequency Monitoring Code',
+            ['Pilots may select code 5060 with mode Charlie.',
+             'Solo students may select code 5067 with mode Charlie.',
+             'Selection of 5060/5067 does not imply a service.'])
+        result = self._export(page, [_ctr_row('TEST CTR')])
+        self.assertEqual(result['ctrs'][0]['squawk'], '5060/5067')
+
+    def test_code_limited_to_a_cta_leaves_the_ctr_blank(self):
+        page = _fmc_page(
+            'Frequency Monitoring Code (FMC)',
+            ['Select SSR code 4572 outside Class A to D airspace.',
+             'Displaying 4572 is only for Class E airspace applicable '
+             'to Farnborough CTA 8 and 9.'])
+        result = self._export(page, [_ctr_row('FARNBOROUGH CTR 1')])
+        self.assertEqual(result['ctrs'][0]['squawk'], '')
+
+    def test_no_recognised_code_leaves_the_ctr_blank(self):
+        page = _fmc_page(
+            'Frequency Monitoring Code (FMC)',
+            ['Listen on the approach frequency and remain clear.'])
+        result = self._export(page, [_ctr_row('TEST CTR')])
+        self.assertEqual(result['ctrs'][0]['squawk'], '')
+
+    def test_more_than_two_codes_is_ambiguous_and_left_blank(self):
+        page = _fmc_page(
+            'Frequency Monitoring Code (FMC)',
+            ['Select code 1234.', 'Select code 5678.', 'Select code 9012.'])
+        result = self._export(page, [_ctr_row('TEST CTR')])
+        self.assertEqual(result['ctrs'][0]['squawk'], '')
+
+    def test_deleted_amendment_code_is_not_used(self):
+        page = _fmc_page(
+            'Frequency Monitoring Code (FMC)',
+            ['Select <span class="AmdtDeletedAIRAC">code 1111</span>'
+             '<span class="AmdtInsertedAIRAC">code 4572</span>.'])
+        result = self._export(page, [_ctr_row('TEST CTR')])
+        self.assertEqual(result['ctrs'][0]['squawk'], '4572')
 
 
 class TestExportAD2Strictness(unittest.TestCase):

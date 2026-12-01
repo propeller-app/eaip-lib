@@ -152,3 +152,9 @@
 - PLAN: added E10, E11a-d and E12-E15 with commit/test evidence; annotated E8b with post-E8f counts; E5c stays open (AD 2.17 ATZ export done, compass-worded arcs not, no Redhill compass-arc test, legacy lateral classes still imported); checked every Known issues line and recorded the open items.
 - Result: default `out/` JSON byte-identical; live 2026-11-26 `out-live/` byte-identical, exit 1 only for ABERDEEN CTA 3.
 - Next: decide ABERDEEN CTA 3, compass-worded arcs, E3b and E9. Issues: none new beyond the recorded open items.
+
+## 2026-12-01 (E17)
+- Done: AD 2.22 CTR squawks now come only from the Frequency Monitoring Code section found by heading text; amendment markup removed, numbered CTRs share their page code, and two printed codes (7366/7367, 5060/5067) are kept as printed.
+- Done: EGLF FARNBOROUGH CTR 1/2 stay blank because the paragraph names only Farnborough CTA 8 and 9; EGJA/EGJB/EGJJ, EGNS, EGPB and EGPK have no FMC heading and stay blank.
+- Tests: 8 new AD 2 FMC tests in tests/test_export_ad2.py, plus Gatwick now 7012; suite 269/269 OK. Default out/ changed only Gatwick squawk; live out-live/ changed only CTR squawk fields (26) and exit 1 only for ABERDEEN CTA 3.
+- Next: decide the ABERDEEN CTA 3 stale arc phrase or fetch a corrected page; E3b, E5c and E9 remain open.
