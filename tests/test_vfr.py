@@ -542,6 +542,141 @@ class TestVfrExport(unittest.TestCase):
         self.assertEqual(echo['frequency_mhz'], None)
         self.assertEqual(echo['frequency_khz'], 386)
 
+    def test_nav_frequency_range_accepts_only_mhz_and_integer_khz(self):
+        rows = fixture_csv_rows('vfr_db_sample.csv')
+        cases = [
+            ('112.500', '112.500', None, False),
+            ('386', None, 386, False),
+            ('121', None, None, True),
+            ('110', '110.000', None, False),
+            ('111', '111.000', None, False),
+            ('1800', None, None, True),
+            ('100', None, None, True),
+            ('', None, None, False),
+        ]
+        for printed, mhz, khz, reported in cases:
+            with self.subTest(printed=printed):
+                row = list(rows[1])
+                row[0] = 'INVENTED NAV'
+                row[6] = 'NAV'
+                row[53] = printed
+                sites, failures = vfr.parse_vfr_csv(
+                    rows_to_csv([rows[0], row]), '2026-10-29')
+                self.assertEqual(len(sites), 1)
+                site = sites[0]
+                self.assertEqual(site['frequency_published'], printed)
+                self.assertEqual(site['frequency_mhz'], mhz)
+                self.assertEqual(site['frequency_khz'], khz)
+                self.assertEqual(len(failures), 1 if reported else 0)
+                if reported:
+                    self.assertIn('frequency', failures[0]['reason'].lower())
+
+    def test_a_non_nav_frequency_keeps_the_vhf_rule(self):
+        rows = fixture_csv_rows('vfr_db_sample.csv')
+        row = list(rows[1])
+        row[0] = 'INVENTED AD'
+        row[6] = 'AD'
+        row[53] = '121.500'
+        sites, failures = vfr.parse_vfr_csv(
+            rows_to_csv([rows[0], row]), '2026-10-29')
+        self.assertEqual(len(sites), 1)
+        self.assertEqual(sites[0]['frequency_published'], '121.500')
+        self.assertEqual(sites[0]['frequency_mhz'], '121.500')
+        self.assertEqual(sites[0]['frequency_khz'], None)
+        self.assertEqual(failures, [])
+
+    def invented_site(self, site_type, printed):
+        """One invented data row built from the fixture header and row 1."""
+        rows = fixture_csv_rows('vfr_db_sample.csv')
+        row = list(rows[1])
+        row[0] = f'INVENTED {site_type}'
+        row[6] = site_type
+        row[53] = printed
+        sites, failures = vfr.parse_vfr_csv(
+            rows_to_csv([rows[0], row]), '2026-10-29')
+        self.assertEqual(len(sites), 1)
+        return sites[0], failures
+
+    def test_nav_frequency_type_is_nav_or_radio(self):
+        cases = [
+            ('112.500', '112.500', None, 'nav'),
+            ('124.28', '124.280', None, 'radio'),
+            ('120.905', '120.905', None, 'radio'),
+        ]
+        for printed, mhz, khz, frequency_type in cases:
+            with self.subTest(printed=printed):
+                site, failures = self.invented_site('NAV', printed)
+                self.assertEqual(site['frequency_published'], printed)
+                self.assertEqual(site['frequency_mhz'], mhz)
+                self.assertEqual(site['frequency_khz'], khz)
+                self.assertEqual(site['frequency_type'], frequency_type)
+                self.assertEqual(failures, [])
+
+    def test_nav_integer_frequencies_are_khz_or_the_bare_110_111_mhz(self):
+        cases = [
+            ('386', None, 386),
+            ('110', '110.000', None),
+            ('111', '111.000', None),
+        ]
+        for printed, mhz, khz in cases:
+            with self.subTest(printed=printed):
+                site, failures = self.invented_site('NAV', printed)
+                self.assertEqual(site['frequency_published'], printed)
+                self.assertEqual(site['frequency_mhz'], mhz)
+                self.assertEqual(site['frequency_khz'], khz)
+                self.assertEqual(site['frequency_type'], 'nav')
+                self.assertEqual(failures, [])
+
+    def test_unclassifiable_nav_frequencies_are_null_and_reported(self):
+        for printed in ('121', '1800', '100', 'abc', '112.5 / 386'):
+            with self.subTest(printed=printed):
+                site, failures = self.invented_site('NAV', printed)
+                self.assertEqual(site['frequency_published'], printed)
+                self.assertEqual(site['frequency_mhz'], None)
+                self.assertEqual(site['frequency_khz'], None)
+                self.assertEqual(site['frequency_type'], None)
+                self.assertEqual(len(failures), 1)
+                self.assertIn('frequenc', failures[0]['reason'].lower())
+
+    def test_blank_nav_frequency_is_null_without_a_report(self):
+        site, failures = self.invented_site('NAV', '')
+        self.assertEqual(site['frequency_published'], '')
+        self.assertEqual(site['frequency_mhz'], None)
+        self.assertEqual(site['frequency_khz'], None)
+        self.assertEqual(site['frequency_type'], None)
+        self.assertEqual(failures, [])
+
+    def test_non_nav_frequency_type_follows_the_band(self):
+        cases = [
+            ('135.130', '135.130', 'radio'),
+            ('112.500', '112.500', 'nav'),
+        ]
+        for printed, mhz, frequency_type in cases:
+            with self.subTest(printed=printed):
+                site, failures = self.invented_site('AD', printed)
+                self.assertEqual(site['frequency_published'], printed)
+                self.assertEqual(site['frequency_mhz'], mhz)
+                self.assertEqual(site['frequency_khz'], None)
+                self.assertEqual(site['frequency_type'], frequency_type)
+                self.assertEqual(failures, [])
+
+    def test_non_nav_frequency_outside_the_vhf_band_stays_null(self):
+        site, failures = self.invented_site('AD', '140.000')
+        self.assertEqual(site['frequency_published'], '140.000')
+        self.assertEqual(site['frequency_mhz'], None)
+        self.assertEqual(site['frequency_khz'], None)
+        self.assertEqual(site['frequency_type'], None)
+        self.assertEqual(len(failures), 1)
+        self.assertIn('frequency', failures[0]['reason'].lower())
+
+    def test_every_record_has_a_frequency_type_after_frequency_khz(self):
+        for site in self.sites:
+            keys = list(site)
+            self.assertIn('frequency_type', site)
+            self.assertEqual(keys.index('frequency_type'),
+                             keys.index('frequency_khz') + 1)
+            self.assertIn(site['frequency_type'], ('nav', 'radio', None))
+
     def test_an_ambiguous_frequency_is_null_and_reported(self):
         rows = fixture_csv_rows('vfr_db_sample.csv')
         bad = list(rows[1])

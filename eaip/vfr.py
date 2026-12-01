@@ -771,7 +771,10 @@ _DMS_LAT_RE = re.compile(r'^(\d{2})(\d{2})(\d{2}(?:\.\d+)?)([NS])$')
 _DMS_LON_RE = re.compile(r'^(\d{3})(\d{2})(\d{2}(?:\.\d+)?)([EW])$')
 _FREQUENCY_VALUE_RE = re.compile(r'^(\d+(?:\.\d+)?)$')
 _VHF_MHZ = (108.0, 137.0)
+_NAV_MHZ = (108.0, 117.975)
+_RADIO_MHZ = (118.0, 137.0)
 _NDB_KHZ = (190.0, 1750.0)
+_BARE_NAV_MHZ = ('110', '111')
 
 
 def _dms(text: str, pattern: 're.Pattern', label: str) -> float:
@@ -798,36 +801,49 @@ def _location(lat_text: str, lon_text: str) -> dict:
 
 def _frequency(raw: str, site_type: typing.Optional[str]) -> typing.Tuple[
         str, typing.Optional[str], typing.Optional[int],
-        typing.Optional[str]]:
+        typing.Optional[str], typing.Optional[str]]:
     """
-    Parse a VFR ``FREQ`` cell into published text, MHz and/or kHz.
+    Parse a VFR ``FREQ`` cell into published text, MHz/kHz and type.
 
-    A value in the VHF airband (108-137 MHz) is MHz. A ``NAV`` value in the
-    NDB band (190-1750 kHz) is kHz. Everything else is left null and the
-    returned reason says why; the caller reports it.
+    ``frequency_type`` is ``'nav'`` for 108.000-117.975 MHz or an NDB kHz
+    value, ``'radio'`` for 118.000-137.000 MHz, and ``None`` when the cell is
+    blank or its value cannot be classified. Only a value with a decimal point
+    is MHz; a ``NAV`` integer is kHz in the NDB band (190-1750), or the bare
+    ``110``/``111`` MHz values, and anything else is left null and reported.
+    Other site types keep the VHF airband rule (108-137 MHz).
 
-    :return: ``(published, frequency_mhz, frequency_khz, reason)``.
+    :return: ``(published, frequency_mhz, frequency_khz, frequency_type,
+        reason)``.
     """
     text = raw.strip()
     if not text:
-        return '', None, None, None
+        return '', None, None, None, None
 
     parts = [part for part in re.split(r'\s*[/,;]\s*|\s+', text) if part]
     if len(parts) > 1:
-        return text, None, None, (
+        return text, None, None, None, (
             f'multiple frequencies in one cell: {text!r}')
     match = _FREQUENCY_VALUE_RE.match(text)
     if match is None:
-        return text, None, None, f'unparseable frequency {text!r}'
+        return text, None, None, None, f'unparseable frequency {text!r}'
 
     value = float(match.group(1))
-    if _VHF_MHZ[0] <= value <= _VHF_MHZ[1]:
-        return text, f'{value:.3f}', None, None
-    if ((site_type or '').upper() == 'NAV'
-            and _NDB_KHZ[0] <= value <= _NDB_KHZ[1]):
-        if value.is_integer():
-            return text, None, int(value), None
-    return text, None, None, (
+    is_nav = (site_type or '').upper() == 'NAV'
+    has_decimal = '.' in text
+    if has_decimal:
+        if _NAV_MHZ[0] <= value <= _NAV_MHZ[1]:
+            return text, f'{value:.3f}', None, 'nav', None
+        if _RADIO_MHZ[0] <= value <= _RADIO_MHZ[1]:
+            return text, f'{value:.3f}', None, 'radio', None
+    elif is_nav:
+        if text in _BARE_NAV_MHZ:
+            return text, f'{value:.3f}', None, 'nav', None
+        if _NDB_KHZ[0] <= value <= _NDB_KHZ[1]:
+            return text, None, int(value), 'nav', None
+    elif _VHF_MHZ[0] <= value <= _VHF_MHZ[1]:
+        frequency_type = 'nav' if value <= _NAV_MHZ[1] else 'radio'
+        return text, f'{value:.3f}', None, frequency_type, None
+    return text, None, None, None, (
         f'frequency {text!r} is not an unambiguous MHz or NAV kHz value')
 
 
@@ -854,9 +870,11 @@ def parse_vfr_csv(text: str, date: str) -> typing.Tuple[
     Every data row is exported, including duplicate names and disused sites;
     region headers and blank rows are skipped. Names have outer whitespace
     trimmed only. A bad coordinate skips that row (and is reported); any other
-    bad field leaves that field null and is reported. Frequency values are
-    normalised to three decimal MHz only in the VHF band, or to kHz only for
-    a ``NAV`` row in the NDB band; otherwise both are null and reported.
+    bad field leaves that field null and is reported. Frequency values carry a
+    ``frequency_type`` (``nav`` or ``radio``): a decimal value in
+    108.000-117.975 MHz is ``nav`` and in 118.000-137.000 MHz is ``radio``; a
+    ``NAV`` integer in the NDB band is kHz. Anything else is null and
+    reported.
 
     :param text: The decoded CSV text.
     :param date: The dataset date, used in ``source``.
@@ -897,8 +915,8 @@ def parse_vfr_csv(text: str, date: str) -> typing.Tuple[
             continue
 
         site_type = row[6].strip() or None
-        published, frequency_mhz, frequency_khz, reason = _frequency(
-            row[53], site_type)
+        published, frequency_mhz, frequency_khz, frequency_type, reason = (
+            _frequency(row[53], site_type))
         if reason is not None:
             failures.append(_failure(row_number, name, reason))
 
@@ -921,6 +939,7 @@ def parse_vfr_csv(text: str, date: str) -> typing.Tuple[
             'frequency_published': published,
             'frequency_mhz': frequency_mhz,
             'frequency_khz': frequency_khz,
+            'frequency_type': frequency_type,
             'charts': [label for label, index in (
                 ('SENG', 58), ('NENG', 59), ('SCOT', 60))
                 if row[index].strip()],
