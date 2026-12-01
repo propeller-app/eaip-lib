@@ -158,3 +158,16 @@
 - Done: EGLF FARNBOROUGH CTR 1/2 stay blank because the paragraph names only Farnborough CTA 8 and 9; EGJA/EGJB/EGJJ, EGNS, EGPB and EGPK have no FMC heading and stay blank.
 - Tests: 8 new AD 2 FMC tests in tests/test_export_ad2.py, plus Gatwick now 7012; suite 269/269 OK. Default out/ changed only Gatwick squawk; live out-live/ changed only CTR squawk fields (26) and exit 1 only for ABERDEEN CTA 3.
 - Next: decide the ABERDEEN CTA 3 stale arc phrase or fetch a corrected page; E3b, E5c and E9 remain open.
+
+## 2026-12-01 (VFR source review)
+- Done: reviewed and downloaded the NATS VFR database CSV/KML, VFR obstacle XLS, VRP CSV and update form into gitignored `tmp/vfr-review/`; report in `docs/vfr-database-review.md`.
+- Finding: the CSV has 671 data sites (483 active: 350 AD, 98 HELI, 35 NAV; 188 disused). 446 active AD/HELI sites and 188 disused sites are on the chart but not in AD 2; the KML is a stale subset (666 placemarks, 5 missing).
+- Finding: the obstacle XLS has 10,789 rows (5,788 onshore + 3,400 offshore turbines) and the VRP CSV 404 rows (caa-map's `vrps.json` has 7 missing / 23 stale names). MATZ still has no public dataset.
+- Next: decide the caa-map contract (separate `vfr_sites.json` vs merging into `airfields.json`), the NAV MHz/kHz rule and the XLS dependency before writing `eaip/vfr.py`.
+- Issues: no code changed, nothing committed. Only `.gitignore` (`/tmp/`) and this report/PROGRESS note were added.
+
+## 2026-12-01 (E18)
+- Done: AD 2 CTRs now take their chart frequency from the AD 2.22 FMC listening frequency when that section applies to the CTR, with a commented override table for LONDON/CITY, LONDON, FARNBOROUGH 1/2 and CHANNEL ISLANDS NORTH/SOUTH; `squawk` is the primary code and new `squawk_eaip` keeps the printed pair.
+- Gate: 24 pages give one FMC frequency; all are present in their AD 2.18 except LONDON CTR (132.700 absent from EGLL 2.18, overridden blank); CHANNEL ISLANDS NORTH/SOUTH, ISLE OF MAN, SUMBURGH and PRESTWICK have no FMC section (CHANNEL ISLANDS use the 125.205 override found on member pages).
+- Tests: 12 new/updated AD 2 frequency and override tests in tests/test_export_ad2.py; suite 279/279 OK. Default out/ changed only LONDON GATWICK CTR frequency/frequency_eaip/frequency_on_chart/frequency_verified/squawk_eaip; live out-live/ changed only CTR frequency/squawk fields (33 records, BRIZE NORTON unchanged), exit 1 only for ABERDEEN CTA 3.
+- Issues: caa-map's `format_frequency` cannot format the LONDON/CITY slash pair `125.625/133.455` (ValueError); `cta_ctr_text2` also prints `119.480 0011` without the chart's parentheses. caa-map was read only and not edited.

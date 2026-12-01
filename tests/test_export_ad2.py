@@ -41,11 +41,20 @@ def _distance_nm(a, b):
     return 2 * EARTH_RADIUS_METRES * math.asin(math.sqrt(h)) / NM_METRES
 
 
-def _fake_airfield(icao, rows):
-    """An airfield object whose AD 2.17 table holds ``rows``."""
+def _fake_airfield(icao, rows, frequencies=None):
+    """An airfield object whose AD 2.17 table holds ``rows``.
+
+    ``frequencies`` optionally populates an AD 2.18 table with one row per MHz
+    value, so an override can be checked against a member page.
+    """
     airfield = mock.Mock()
     airfield.icao = icao
     airfield.data = {'2.17': {'data': [[], []] + rows}}
+    if frequencies is not None:
+        airfield.data['2.18'] = {'data': [[], []] + [
+            ['', '', f'{frequency:.3f} MHz', '', '', '', '']
+            for frequency in frequencies
+        ]}
     return airfield
 
 
@@ -109,13 +118,16 @@ class TestExportAD2(unittest.TestCase):
         entry = self.ctrs['LONDON GATWICK CTR']
         brize = next(item for item in self.enr_only['ctrs']
                      if item['name'] == 'BRIZE NORTON CTR')
-        self.assertEqual(set(entry), set(brize))
+        self.assertEqual(set(entry), set(brize) | {'squawk_eaip'})
         self.assertEqual(entry['_class'], 'D')
         self.assertEqual(entry['upper_limit'], '2500 FT ALT')
         self.assertEqual(entry['lower_limit'], 'SFC')
-        self.assertEqual(entry['frequency'], '')
-        self.assertIs(entry['frequency_verified'], False)
+        self.assertEqual(entry['frequency'], 126.825)
+        self.assertEqual(entry['frequency_eaip'], 126.825)
+        self.assertIs(entry['frequency_on_chart'], True)
+        self.assertIs(entry['frequency_verified'], True)
         self.assertEqual(entry['squawk'], '7012')
+        self.assertEqual(entry['squawk_eaip'], '7012')
         self.assertEqual(entry['source'], 'EGKK AD 2.17')
         self.assertEqual(entry['boundary'][0], entry['boundary'][-1])
 
@@ -191,6 +203,8 @@ class TestAD2FrequencyMonitoringCode(unittest.TestCase):
         ])
         self.assertEqual([entry['squawk'] for entry in result['ctrs']],
                          ['4572', '4572'])
+        self.assertEqual([entry['squawk_eaip'] for entry in result['ctrs']],
+                         ['4572', '4572'])
 
     def test_code_outside_the_fmc_paragraph_is_not_used(self):
         page = _fmc_page(
@@ -199,22 +213,24 @@ class TestAD2FrequencyMonitoringCode(unittest.TestCase):
         result = self._export(page, [_ctr_row('TEST CTR')])
         self.assertEqual(result['ctrs'][0]['squawk'], '')
 
-    def test_two_printed_codes_are_kept_as_printed(self):
+    def test_two_printed_codes_chart_uses_the_primary_only(self):
         page = _fmc_page(
             'Frequency Monitoring Code (FMC)',
             ['Select SSR code 7366 (7367 for student solo pilots).',
              'Whilst squawking 7366/7367, listen out.'])
         result = self._export(page, [_ctr_row('TEST CTR')])
-        self.assertEqual(result['ctrs'][0]['squawk'], '7366/7367')
+        self.assertEqual(result['ctrs'][0]['squawk'], '7366')
+        self.assertEqual(result['ctrs'][0]['squawk_eaip'], '7366/7367')
 
-    def test_two_codes_printed_separately_use_their_slash_form(self):
+    def test_two_codes_printed_separately_keep_both_in_squawk_eaip(self):
         page = _fmc_page(
             'Frequency Monitoring Code',
             ['Pilots may select code 5060 with mode Charlie.',
              'Solo students may select code 5067 with mode Charlie.',
              'Selection of 5060/5067 does not imply a service.'])
         result = self._export(page, [_ctr_row('TEST CTR')])
-        self.assertEqual(result['ctrs'][0]['squawk'], '5060/5067')
+        self.assertEqual(result['ctrs'][0]['squawk'], '5060')
+        self.assertEqual(result['ctrs'][0]['squawk_eaip'], '5060/5067')
 
     def test_code_limited_to_a_cta_leaves_the_ctr_blank(self):
         page = _fmc_page(
@@ -246,6 +262,160 @@ class TestAD2FrequencyMonitoringCode(unittest.TestCase):
              '<span class="AmdtInsertedAIRAC">code 4572</span>.'])
         result = self._export(page, [_ctr_row('TEST CTR')])
         self.assertEqual(result['ctrs'][0]['squawk'], '4572')
+
+
+class TestAD2CtrFrequency(unittest.TestCase):
+
+    def _export(self, page, rows, frequencies=None, icao='EGZZ'):
+        with mock.patch('eaip.get_airfield_from_raw_html',
+                        return_value=_fake_airfield(
+                            icao, rows, frequencies)):
+            return export_ad2_airspaces({f'EG-AD-2.{icao}.html': page})
+
+    def test_fmc_listening_frequency_is_the_chart_default(self):
+        page = _fmc_page(
+            'Frequency Monitoring Code (FMC)',
+            ['Pilots outside the area and maintaining a listening watch only '
+             'on Test Radar frequency, 118.580 MHz, are encouraged to select '
+             'SSR code 4572.'])
+        result = self._export(page, [_ctr_row('TEST CTR')],
+                              frequencies=[118.58])
+        entry = result['ctrs'][0]
+        self.assertEqual(entry['frequency'], 118.58)
+        self.assertEqual(entry['frequency_eaip'], 118.58)
+        self.assertIs(entry['frequency_on_chart'], True)
+        self.assertIs(entry['frequency_verified'], False)
+
+    def test_channel_wording_without_mhz_is_read(self):
+        page = _fmc_page(
+            'Frequency Monitoring Code (FMC)',
+            ['Maintaining a listening watch only on Test Approach channel, '
+             '133.130, and select code 7045.'])
+        result = self._export(page, [_ctr_row('TEST CTR')])
+        self.assertEqual(result['ctrs'][0]['frequency'], 133.13)
+        self.assertEqual(result['ctrs'][0]['frequency_eaip'], 133.13)
+
+    def test_section_limited_to_a_cta_leaves_frequency_blank(self):
+        page = _fmc_page(
+            'Frequency Monitoring Code (FMC)',
+            ['Pilots maintaining a listening watch only on Test Radar '
+             'frequency, 118.580 MHz, select code 4572. Displaying 4572 is '
+             'only for Class E airspace applicable to Test CTA 8 and 9.'])
+        result = self._export(page, [_ctr_row('FARNBOROUGH CTR 1')])
+        entry = result['ctrs'][0]
+        self.assertEqual(entry['frequency'], '')
+        self.assertEqual(entry['frequency_eaip'], '')
+        self.assertIs(entry['frequency_on_chart'], False)
+
+    def test_no_listening_frequency_leaves_frequency_blank(self):
+        page = _fmc_page(
+            'Frequency Monitoring Code (FMC)',
+            ['Pilots maintaining a listening watch and select code 4572.'])
+        result = self._export(page, [_ctr_row('TEST CTR')])
+        entry = result['ctrs'][0]
+        self.assertEqual(entry['frequency'], '')
+        self.assertEqual(entry['frequency_eaip'], '')
+        self.assertIs(entry['frequency_on_chart'], False)
+
+    def test_several_listening_frequencies_are_ambiguous_and_blank(self):
+        page = _fmc_page(
+            'Frequency Monitoring Code (FMC)',
+            ['Maintaining a listening watch on Test Radar frequency, '
+             '118.580 MHz. Later maintaining a listening watch on Test '
+             'Approach frequency, 119.105 MHz.'])
+        result = self._export(page, [_ctr_row('TEST CTR')])
+        entry = result['ctrs'][0]
+        self.assertEqual(entry['frequency'], '')
+        self.assertIs(entry['frequency_on_chart'], False)
+
+    def test_london_city_override_prints_both_frequencies_and_no_squawk(self):
+        page = _fmc_page(
+            'Frequency Monitoring Code (FMC)',
+            ['Maintaining a listening watch only on Thames Director '
+             'frequency, 132.700 MHz, select SSR code 0012.'])
+        result = self._export(
+            page, [_ctr_row('LONDON/CITY CTR')],
+            frequencies=[125.625, 133.455, 132.7], icao='EGLC')
+        entry = result['ctrs'][0]
+        self.assertEqual(entry['frequency'], '125.625/133.455')
+        self.assertEqual(entry['frequency_eaip'], 132.7)
+        self.assertIs(entry['frequency_on_chart'], True)
+        self.assertIs(entry['frequency_verified'], True)
+        self.assertEqual(entry['squawk'], '')
+        self.assertEqual(entry['squawk_eaip'], '0012')
+
+    def test_override_frequency_missing_from_ad218_is_left_blank(self):
+        page = _fmc_page(
+            'Frequency Monitoring Code (FMC)',
+            ['Maintaining a listening watch only on Thames Director '
+             'frequency, 132.700 MHz, select SSR code 0012.'])
+        result = self._export(
+            page, [_ctr_row('LONDON/CITY CTR')],
+            frequencies=[132.7], icao='EGLC')
+        entry = result['ctrs'][0]
+        self.assertEqual(entry['frequency'], '')
+        self.assertIs(entry['frequency_on_chart'], False)
+        self.assertEqual(result['reports'], [{
+            'name': 'LONDON/CITY CTR',
+            'frequency': '125.625/133.455',
+            'reason': 'override frequency not in AD 2.18',
+        }])
+
+    def test_london_ctr_override_blanks_frequency_and_squawk(self):
+        page = _fmc_page(
+            'Frequency Monitoring Code (FMC)',
+            ['Maintaining a listening watch only on Thames Director '
+             'frequency, 132.700 MHz, select SSR code 0012.'])
+        result = self._export(
+            page, [_ctr_row('LONDON CTR')],
+            frequencies=[119.73, 125.625], icao='EGLL')
+        entry = result['ctrs'][0]
+        self.assertEqual(entry['frequency'], '')
+        self.assertEqual(entry['frequency_eaip'], 132.7)
+        self.assertIs(entry['frequency_on_chart'], False)
+        self.assertIs(entry['frequency_verified'], False)
+        self.assertEqual(entry['squawk'], '')
+        self.assertEqual(entry['squawk_eaip'], '0012')
+
+    def test_farnborough_overrides_blank_both_fields(self):
+        page = _fmc_page(
+            'Frequency Monitoring Code (FMC)',
+            ['Maintaining a listening watch only on Farnborough LARS West '
+             'frequency, 125.250 MHz, select SSR code 4572. Displaying 4572 '
+             'is only for Class E airspace applicable to Farnborough CTA '
+             '8 and 9.'])
+        result = self._export(
+            page, [_ctr_row('FARNBOROUGH CTR 1')],
+            frequencies=[125.25], icao='EGLF')
+        entry = result['ctrs'][0]
+        self.assertEqual(entry['frequency'], '')
+        self.assertEqual(entry['frequency_eaip'], '')
+        self.assertIs(entry['frequency_on_chart'], False)
+        self.assertIs(entry['frequency_verified'], True)
+        self.assertEqual(entry['squawk'], '')
+        self.assertEqual(entry['squawk_eaip'], '')
+
+    def test_channel_islands_override_uses_any_member_pages_ad218(self):
+        pages = {
+            'EG-AD-2.EGJA.html': '<html><body>no fmc</body></html>',
+            'EG-AD-2.EGJB.html': '<html><body>no fmc</body></html>',
+        }
+        rows = [_ctr_row('CHANNEL ISLANDS CTR NORTH')]
+        with mock.patch('eaip.get_airfield_from_raw_html',
+                        side_effect=[
+                            _fake_airfield('EGJA', rows, [128.655]),
+                            _fake_airfield('EGJB', rows, [125.205]),
+                        ]):
+            result = export_ad2_airspaces(pages)
+        entry = result['ctrs'][0]
+        self.assertEqual(entry['name'], 'CHANNEL ISLANDS CTR NORTH')
+        self.assertEqual(entry['source'], 'EGJA AD 2.17')
+        self.assertEqual(entry['frequency'], 125.205)
+        self.assertEqual(entry['frequency_eaip'], '')
+        self.assertIs(entry['frequency_on_chart'], True)
+        self.assertIs(entry['frequency_verified'], False)
+        self.assertEqual(entry['squawk'], '')
+        self.assertEqual(entry['squawk_eaip'], '')
 
 
 class TestExportAD2Strictness(unittest.TestCase):
