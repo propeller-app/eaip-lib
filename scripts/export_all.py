@@ -25,7 +25,8 @@ import re
 import sys
 
 from eaip import fetch
-from eaip.export import write_airspace_files, write_danger_vors_files
+from eaip.export import (write_airfields_file, write_airspace_files,
+                         write_danger_vors_files)
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -41,6 +42,7 @@ OUTPUT_FILES = (
     'ctrs.json',
     'tma.json',
     'atzs.json',
+    'airfields.json',
     'skipped_airspaces.json',
     'danger.json',
     'danger_skipped.json',
@@ -145,9 +147,9 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     ``enr_failures.json``. Neither stops the other output, and the latter is
     written as an empty list when there are none.
 
-    :return: ``{'airspaces': ..., 'danger_vors': ..., 'ad2_failures': [...],
-        'enr_failures': [...], 'pages_dir': str, 'ad2_pages_read': int,
-        'enr_sources': {...}, 'warnings': [...]}``.
+    :return: ``{'airspaces': ..., 'airfields': [...], 'danger_vors': ...,
+        'ad2_failures': [...], 'enr_failures': [...], 'pages_dir': str,
+        'ad2_pages_read': int, 'enr_sources': {...}, 'warnings': [...]}``.
     :raises FileNotFoundError: If the page directory or a required ENR page is
         missing.
     """
@@ -164,6 +166,7 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     out_dir = pathlib.Path(out_dir)
     airspaces = write_airspace_files(
         documents['ENR-2.1'], str(out_dir), ad2_pages=ad2_pages)
+    airfields = write_airfields_file(ad2_pages, str(out_dir))
     danger_vors = write_danger_vors_files(
         documents['ENR-5.1'], documents['ENR-4.1'], str(out_dir))
 
@@ -179,6 +182,7 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
 
     return {
         'airspaces': airspaces,
+        'airfields': airfields,
         'danger_vors': danger_vors,
         'ad2_failures': failures,
         'enr_failures': enr_failures,
@@ -209,6 +213,7 @@ def main(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         'ctrs.json': len(airspaces['ctrs']),
         'tma.json': len(airspaces['tma']),
         'atzs.json': len(airspaces['atzs']),
+        'airfields.json': len(result['airfields']),
         'skipped_airspaces.json': len(airspaces['skipped']),
         'danger.json': len(danger_vors['danger']['danger']),
         'danger_skipped.json': len(danger_vors['danger']['skipped']),

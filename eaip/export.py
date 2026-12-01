@@ -33,6 +33,7 @@ _UPPER_LIMIT_RE = re.compile(r'Upper limit:\s*(.+)', re.IGNORECASE)
 _LOWER_LIMIT_RE = re.compile(r'Lower limit:\s*(.+)', re.IGNORECASE)
 _CLASS_SPLIT_RE = re.compile(r'[^A-Za-z]+')
 _AD2_FILENAME_RE = re.compile(r'^EG-AD-2\.([A-Za-z0-9]+)\.html$')
+_AIRFIELDS_SOURCE = 'UK eAIP AIRAC 2026-11-26'
 # The FMC paragraph is found by heading text, never by its section number:
 # the number changes between aerodromes (AD 2.22.4 to AD 2.22.15).
 _FMC_HEADING_RE = re.compile(r'frequency\s+monitoring\s+code',
@@ -408,6 +409,243 @@ def _ad2_icao(filename: str) -> str:
     """
     match = _AD2_FILENAME_RE.match(filename)
     return match.group(1).upper() if match is not None else ''
+
+
+def _airfield_section(airfield: typing.Any, phrase: str) -> typing.Optional[dict]:
+    """
+    The AD 2 section whose printed heading contains ``phrase``.
+
+    Headings are compared as normalised text, not by section number, so a
+    changed or renumbered section is still found by what it says.
+    """
+    wanted = ' '.join(phrase.replace('\xa0', ' ').split()).lower()
+    for entry in airfield.data.values():
+        heading = ' '.join(
+            str(entry.get('heading') or '').replace('\xa0', ' ').split())
+        if wanted in heading.lower():
+            return entry
+    return None
+
+
+def _airfield_rows(airfield: typing.Any, phrase: str) -> typing.List[list]:
+    """The table rows of the section whose heading contains ``phrase``."""
+    section = _airfield_section(airfield, phrase)
+    return list((section or {}).get('data') or [])
+
+
+def _airfield_name(airfield: typing.Any) -> str:
+    """
+    The aerodrome name as printed, title-cased only when the eAIP is all caps.
+    """
+    section = _airfield_section(airfield, 'AERODROME LOCATION INDICATOR')
+    text = str((section or {}).get('raw') or '').replace('\xa0', ' ')
+    parts = re.split(r'[—–]', text, maxsplit=1)
+    name = ' '.join(parts[1].split()) if len(parts) > 1 else ''
+    if name and name == name.upper():
+        name = name.title()
+    return name
+
+
+def _decimal_degrees(degrees: str, minutes: str, seconds: str,
+                     direction: str) -> float:
+    """DMS as printed (``510853N``) to signed WGS84 decimal degrees."""
+    value = int(degrees) + int(minutes) / 60 + float(seconds) / 3600
+    return -value if direction in ('S', 'W') else value
+
+
+def _airfield_location(airfield: typing.Any) -> typing.Dict[str, float]:
+    """ARP latitude and longitude in decimal degrees from AD 2.2."""
+    for row in _airfield_rows(airfield, 'AERODROME GEOGRAPHICAL'):
+        if len(row) < 3 or 'ARP coordinates' not in row[1]:
+            continue
+        lat = re.search(r'Lat:\s*(\d{2})(\d{2})(\d{2}(?:\.\d+)?)([NS])',
+                        row[2])
+        lng = re.search(r'Long:\s*(\d{3})(\d{2})(\d{2}(?:\.\d+)?)([EW])',
+                        row[2])
+        if lat is not None and lng is not None:
+            return {
+                'lat': _decimal_degrees(*lat.groups()),
+                'lng': _decimal_degrees(*lng.groups()),
+            }
+        break
+    raise ValueError('AD 2.2 ARP coordinates missing or unparseable')
+
+
+def _elevation_ft(value: str) -> typing.Optional[int]:
+    """
+    The first elevation printed in AD 2.2, in feet.
+
+    The eAIP prints feet as ``203 FT``; metres are converted if a page ever
+    uses them.
+    """
+    match = re.search(r'(-?\d+)\s*(FT|M)\b', value or '', re.IGNORECASE)
+    if match is None:
+        return None
+    number = int(match.group(1))
+    if match.group(2).upper() == 'M':
+        number = round(number * 3.28084)
+    return number
+
+
+def _airfield_elevation(airfield: typing.Any) -> typing.Optional[int]:
+    """The aerodrome reference elevation in feet from AD 2.2."""
+    for row in _airfield_rows(airfield, 'AERODROME GEOGRAPHICAL'):
+        if len(row) >= 3 and re.search(r'\bElevation\b', row[1],
+                                       re.IGNORECASE):
+            return _elevation_ft(row[2])
+    return None
+
+
+def _airfield_type(airfield: typing.Any) -> typing.Optional[str]:
+    """The aerodrome type when an AD 2.2 row states one, else ``None``."""
+    for row in _airfield_rows(airfield, 'AERODROME GEOGRAPHICAL'):
+        if len(row) < 3:
+            continue
+        label = ' '.join(str(row[1]).split()).lower().rstrip(':')
+        if 'aerodrome type' in label or label == 'type of aerodrome':
+            value = ' '.join(str(row[2]).split())
+            return None if value in ('', '-', 'NIL') else value
+    return None
+
+
+def _airfield_frequencies(airfield: typing.Any) -> typing.List[dict]:
+    """
+    AD 2.18 frequency rows in printed order.
+
+    ``service`` is the printed service-designation column carried down over
+    blank rows (for example ``APP``); ``frequency`` is the first ``xxx.xxx``
+    printed in the frequency cell. Frequencies mentioned only in remarks are
+    not separate service rows.
+    """
+    frequencies = []
+    service = ''
+    for row in _airfield_rows(airfield, 'COMMUNICATION FACILITIES'):
+        if len(row) < 3:
+            continue
+        if str(row[0]).strip():
+            service = ' '.join(str(row[0]).split())
+        match = re.search(r'\d{3}\.\d{3}', str(row[2]))
+        if match is not None:
+            frequencies.append({
+                'service': service,
+                'frequency': match.group(0),
+            })
+    return frequencies
+
+
+def _runway_dimensions(value: str) -> typing.Tuple[
+        typing.Optional[int], typing.Optional[int]]:
+    """Runway length and width in metres, with either side ``None`` if absent."""
+    text = ' '.join(str(value).split())
+    if text in ('', '-', 'NIL'):
+        return None, None
+    match = re.search(r'(\d+)\s*x\s*(\d+)\s*M\b', text, re.IGNORECASE)
+    if match is not None:
+        return int(match.group(1)), int(match.group(2))
+    match = re.search(r'(\d+)\s*x\s*-\s*M\b', text, re.IGNORECASE)
+    if match is not None:
+        return int(match.group(1)), None
+    raise ValueError(f'unparseable runway dimensions {value!r}')
+
+
+def _runway_surface(value: str) -> typing.Optional[str]:
+    """The printed runway surface, or ``None`` for a dash or blank."""
+    text = re.sub(r'^\s*RWY surface:\s*', '', str(value), flags=re.IGNORECASE)
+    text = re.split(r'\b(?:SWY surface:|PCR)\b', text, maxsplit=1)[0]
+    for line in text.split('\n'):
+        surface = ' '.join(line.split())
+        if not surface:
+            continue
+        if surface.upper() in ('-', 'NIL'):
+            return None
+        return surface
+    return None
+
+
+def _airfield_runways(airfield: typing.Any) -> typing.List[dict]:
+    """AD 2.12 runway rows as printed, with missing values set to ``None``."""
+    runways = []
+    rows = _airfield_rows(airfield, 'RUNWAY PHYSICAL')
+    for row in rows[2:]:
+        if len(row) < 4 or not str(row[0]).strip():
+            continue
+        length_m, width_m = _runway_dimensions(row[2])
+        runways.append({
+            'designator': ' '.join(str(row[0]).split()),
+            'length_m': length_m,
+            'width_m': width_m,
+            'surface': _runway_surface(row[3]),
+        })
+    return runways
+
+
+def _airfield_record(html: str, source: str) -> dict:
+    """One airfields.json record from one saved AD 2 page."""
+    import eaip
+
+    airfield = eaip.get_airfield_from_raw_html(html, _AD2_EAIP_DATE)
+    elevation_ft = _airfield_elevation(airfield)
+    if elevation_ft is None:
+        raise ValueError('AD 2.2 aerodrome elevation missing or unparseable')
+    frequencies = _airfield_frequencies(airfield)
+    record = {
+        'id': str(airfield.icao).upper(),
+        'name': _airfield_name(airfield),
+        'location': _airfield_location(airfield),
+        'elevation_ft': elevation_ft,
+        'frequencies': frequencies,
+        'runways': _airfield_runways(airfield),
+    }
+    aerodrome_type = _airfield_type(airfield)
+    if aerodrome_type is not None:
+        record['aerodrome_type'] = aerodrome_type
+    record['source'] = source
+    # Compatibility only: caa-map's old airfields.json keys. They repeat the
+    # first printed frequency and elevation_ft, not a chart choice.
+    record['frequency'] = frequencies[0]['frequency'] if frequencies else ''
+    record['elevation'] = elevation_ft
+    return record
+
+
+def export_airfields(
+        pages: typing.Mapping[str, str],
+        source: str = _AIRFIELDS_SOURCE,
+) -> typing.List[dict]:
+    """
+    Export one record per saved AD 2 page, sorted by ICAO code.
+
+    Coordinates are WGS84 decimal degrees, lengths and widths metres and the
+    elevation feet. Frequency strings keep the printed ``xxx.xxx`` form.
+    ``service`` is the AD 2.18 service-designation column carried down over
+    blank rows. A page that cannot be parsed is left out; AD 2 page failures
+    are reported by the AD 2.17 export.
+    """
+    records = []
+    for filename in sorted(pages):
+        try:
+            records.append(_airfield_record(pages[filename], source))
+        except Exception:  # noqa: BLE001 - the AD 2.17 export reports failures
+            continue
+    return sorted(records, key=lambda record: record['id'])
+
+
+def write_airfields_file(
+        pages: typing.Mapping[str, str],
+        out_dir: str,
+        source: str = _AIRFIELDS_SOURCE,
+) -> typing.List[dict]:
+    """
+    Write ``airfields.json`` from saved AD 2 pages and return its records.
+
+    The file uses UTF-8 and one-space indentation; the directory is created if
+    needed.
+    """
+    records = export_airfields(pages, source=source)
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, 'airfields.json'), 'w',
+              encoding='utf-8') as handle:
+        json.dump(records, handle, ensure_ascii=False, indent=1)
+    return records
 
 
 def _fmc_section_text(html: str) -> str:
