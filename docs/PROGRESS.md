@@ -185,3 +185,9 @@
 - Tests: 47 offline tests in `tests/test_vfr.py` (fake opener/sleep, hand-made fixtures with invented rows) plus `scripts/fetch_vfr.py` (--dry-run, --only vfr|vrp, --force, exit 0/1/2); full suite 335/335 OK, no network.
 - Next: James runs `scripts/fetch_vfr.py` live; parsing/export of either dataset remains a later task.
 - Issues: no E25 entry in PLAN.md (task text used instead); `.gitignore` needed two negations so the hand-made HTML fixtures can be committed. Nothing committed; KML and obstacles untouched.
+
+## 2026-12-01 (E26)
+- Gate: VFR CSV is UTF-8/CRLF and 774 records = 1 header + 4 region headers + 671 data + 98 blank; VRP CSV is 405 records = 1 header + 404 data. Every data row parses (0 failures), so the 671/404 counts are confirmed.
+- Done: `eaip/vfr.py` parses both CSVs into `vfr_sites.json` (all 671 rows, no merging, sorted name/lat/lon; frequency as 3-dp MHz or NAV NDB kHz when unambiguous) and `vrps.json` (404 rows, identical name+coordinates only merged, aerodrome/ICAO cells split in lockstep). `scripts/export_all.py --date` loads the newest cache whose manifest SHA-256 matches and prints the dates used (VFR 2026-10-29, VRP 2026-09-03); a missing cache is reported and exits 1 without stopping other exports. Default export is unchanged.
+- Verify: 350 tests OK; default `out/` byte-identical; live `out-live/` only adds `vfr_sites.json`/`vrps.json`, all other files byte-identical, exit 1 only for ABERDEEN CTA 3. VFR: 352 AD / 98 HELI / 35 NAV / 186 blank type, 483 active / 188 disused, 80 MHz + 5 kHz, 586 blank frequencies. VRP: 404 -> 404, 0 merged. Compared with caa-map's 420-entry `vrps.json`: 7 added, 23 removed, 3 moved >100 m; Lewes is present and unchanged.
+- Next: caa-map decides whether to consume the new VFR/VRP fields. Issues: no E26 entry in PLAN.md; caa-map not edited; nothing committed.

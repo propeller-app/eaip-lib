@@ -24,7 +24,7 @@ import pathlib
 import re
 import sys
 
-from eaip import fetch
+from eaip import fetch, vfr
 from eaip.export import (write_airfields_file, write_airspace_files,
                          write_danger_vors_files)
 
@@ -32,6 +32,8 @@ from eaip.export import (write_airfields_file, write_airspace_files,
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / 'tests' / 'fixtures'
 OUT = ROOT / 'out'
+VFR_SITES_FILE = 'vfr_sites.json'
+VRPS_FILE = 'vrps.json'
 FIXTURE_FILES = {
     'ENR-2.1': 'EG-ENR-2.1.html',
     'ENR-5.1': 'EG-ENR-5.1.html',
@@ -137,6 +139,55 @@ def _read_ad2_pages(pages_dir):
     return pages, failures
 
 
+def _write_vfr_outputs(out_dir, cache_root):
+    """
+    Write ``vfr_sites.json`` and ``vrps.json`` from the newest valid caches.
+
+    Each dataset is independent: a missing or invalid cache is recorded in its
+    ``*_error`` and does not stop the other file or the eAIP exports.
+    """
+    result = {
+        'vfr_sites': [],
+        'vfr_failures': [],
+        'vfr_date': None,
+        'vfr_error': None,
+        'vrps': [],
+        'vrp_failures': [],
+        'vrp_date': None,
+        'vrp_error': None,
+    }
+
+    try:
+        data = vfr.load_cached_dataset(vfr.VFR_DATASET, cache_root)
+        sites, failures = vfr.parse_vfr_csv(data['text'], data['date'])
+        with open(pathlib.Path(out_dir) / VFR_SITES_FILE, 'w',
+                  encoding='utf-8') as handle:
+            json.dump(sites, handle, ensure_ascii=False, indent=1)
+        result.update({
+            'vfr_sites': sites,
+            'vfr_failures': failures,
+            'vfr_date': data['date'],
+        })
+    except (OSError, ValueError) as error:
+        result['vfr_error'] = str(error)
+
+    try:
+        data = vfr.load_cached_dataset(vfr.VRP_DATASET, cache_root)
+        vrps, failures = vfr.parse_vrp_csv(data['text'], data['date'])
+        with open(pathlib.Path(out_dir) / VRPS_FILE, 'w',
+                  encoding='utf-8') as handle:
+            json.dump(vrps, handle, ensure_ascii=False, indent=1)
+        result.update({
+            'vrps': vrps,
+            'vrp_failures': failures,
+            'vrp_date': data['date'],
+        })
+    except (OSError, ValueError) as error:
+        result['vrp_error'] = str(error)
+
+    return result
+
+
 def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
                cache_root=None):
     """
@@ -180,7 +231,9 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         json.dumps(enr_failures, ensure_ascii=False, indent=1),
         encoding='utf-8')
 
-    return {
+    vfr_outputs = (_write_vfr_outputs(out_dir, cache_root)
+                   if date is not None else {})
+    result = {
         'airspaces': airspaces,
         'airfields': airfields,
         'danger_vors': danger_vors,
@@ -191,6 +244,8 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         'enr_sources': sources,
         'warnings': warnings,
     }
+    result.update(vfr_outputs)
+    return result
 
 
 def main(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
@@ -222,6 +277,18 @@ def main(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     }
     for filename in OUTPUT_FILES:
         print(f'{filename}: {counts[filename]} entries')
+
+    if date is not None:
+        if result['vfr_error'] is not None:
+            print(f'warning: vfr: {result["vfr_error"]}', file=sys.stderr)
+        else:
+            print(f'{VFR_SITES_FILE}: {len(result["vfr_sites"])} entries '
+                  f'(dataset date {result["vfr_date"]})')
+        if result['vrp_error'] is not None:
+            print(f'warning: vrp: {result["vrp_error"]}', file=sys.stderr)
+        else:
+            print(f'{VRPS_FILE}: {len(result["vrps"])} entries '
+                  f'(dataset date {result["vrp_date"]})')
 
     failures = result['ad2_failures']
     print(f'{AD2_FAILURES_FILE}: {len(failures)} failures')
@@ -278,7 +345,15 @@ def cli(argv=None):
     except (FileNotFoundError, NotADirectoryError) as error:
         print(f'error: {error}', file=sys.stderr)
         return 2
-    return 1 if result['ad2_failures'] or result['enr_failures'] else 0
+    failed = (
+        result['ad2_failures']
+        or result['enr_failures']
+        or result.get('vfr_error')
+        or result.get('vrp_error')
+        or result.get('vfr_failures')
+        or result.get('vrp_failures')
+    )
+    return 1 if failed else 0
 
 
 if __name__ == '__main__':

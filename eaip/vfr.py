@@ -765,3 +765,324 @@ def _record_abort(result: dict, dataset: str, exc: FetchError,
         'error': exc.reason,
     })
     result['not_attempted'].extend(rest)
+
+
+_DMS_LAT_RE = re.compile(r'^(\d{2})(\d{2})(\d{2}(?:\.\d+)?)([NS])$')
+_DMS_LON_RE = re.compile(r'^(\d{3})(\d{2})(\d{2}(?:\.\d+)?)([EW])$')
+_FREQUENCY_VALUE_RE = re.compile(r'^(\d+(?:\.\d+)?)$')
+_VHF_MHZ = (108.0, 137.0)
+_NDB_KHZ = (190.0, 1750.0)
+
+
+def _dms(text: str, pattern: 're.Pattern', label: str) -> float:
+    """
+    One printed DMS component to signed WGS84 decimal degrees.
+
+    ``label`` is ``latitude`` or ``longitude`` and appears in the error.
+    """
+    match = pattern.match(text.strip().upper())
+    if match is None:
+        raise ValueError(f'unparseable {label} {text!r}')
+    degrees, minutes, seconds, direction = match.groups()
+    value = int(degrees) + int(minutes) / 60 + float(seconds) / 3600
+    return -value if direction in ('S', 'W') else value
+
+
+def _location(lat_text: str, lon_text: str) -> dict:
+    """A ``{'lat', 'lng'}`` point from two printed DMS cells."""
+    return {
+        'lat': _dms(lat_text, _DMS_LAT_RE, 'latitude'),
+        'lng': _dms(lon_text, _DMS_LON_RE, 'longitude'),
+    }
+
+
+def _frequency(raw: str, site_type: typing.Optional[str]) -> typing.Tuple[
+        str, typing.Optional[str], typing.Optional[int],
+        typing.Optional[str]]:
+    """
+    Parse a VFR ``FREQ`` cell into published text, MHz and/or kHz.
+
+    A value in the VHF airband (108-137 MHz) is MHz. A ``NAV`` value in the
+    NDB band (190-1750 kHz) is kHz. Everything else is left null and the
+    returned reason says why; the caller reports it.
+
+    :return: ``(published, frequency_mhz, frequency_khz, reason)``.
+    """
+    text = raw.strip()
+    if not text:
+        return '', None, None, None
+
+    parts = [part for part in re.split(r'\s*[/,;]\s*|\s+', text) if part]
+    if len(parts) > 1:
+        return text, None, None, (
+            f'multiple frequencies in one cell: {text!r}')
+    match = _FREQUENCY_VALUE_RE.match(text)
+    if match is None:
+        return text, None, None, f'unparseable frequency {text!r}'
+
+    value = float(match.group(1))
+    if _VHF_MHZ[0] <= value <= _VHF_MHZ[1]:
+        return text, f'{value:.3f}', None, None
+    if ((site_type or '').upper() == 'NAV'
+            and _NDB_KHZ[0] <= value <= _NDB_KHZ[1]):
+        if value.is_integer():
+            return text, None, int(value), None
+    return text, None, None, (
+        f'frequency {text!r} is not an unambiguous MHz or NAV kHz value')
+
+
+def _elevation(raw: str) -> typing.Optional[int]:
+    """The printed elevation in feet, or ``None`` for blank/N/A."""
+    text = raw.strip()
+    if not text or text.upper() in ('N/A', 'NIL', '-'):
+        return None
+    if re.fullmatch(r'-?\d+', text) is None:
+        raise ValueError(f'unparseable elevation {text!r}')
+    return int(text)
+
+
+def _failure(row: int, name: str, reason: str) -> dict:
+    """One row-level parse failure for the VFR or VRP export."""
+    return {'row': row, 'name': name, 'reason': reason}
+
+
+def parse_vfr_csv(text: str, date: str) -> typing.Tuple[
+        typing.List[dict], typing.List[dict]]:
+    """
+    Parse the VFR database CSV into ``vfr_sites.json`` records.
+
+    Every data row is exported, including duplicate names and disused sites;
+    region headers and blank rows are skipped. Names have outer whitespace
+    trimmed only. A bad coordinate skips that row (and is reported); any other
+    bad field leaves that field null and is reported. Frequency values are
+    normalised to three decimal MHz only in the VHF band, or to kHz only for
+    a ``NAV`` row in the NDB band; otherwise both are null and reported.
+
+    :param text: The decoded CSV text.
+    :param date: The dataset date, used in ``source``.
+    :return: ``(sites, failures)``. Coordinates are WGS84 decimal degrees,
+        elevation is feet, and ``charts``/``panels`` hold the printed chart
+        flags.
+    """
+    reader = csv.reader(io.StringIO(text, newline=''))
+    try:
+        header = next(reader)
+    except StopIteration:
+        raise ValueError('VFR database CSV is empty') from None
+    _check_header(header, VFR_CSV_HEADER, 'VFR database CSV')
+
+    sites = []
+    failures = []
+    for row_number, row in enumerate(reader, start=2):
+        if all(cell.strip() == '' for cell in row):
+            continue
+        if len(row) != len(VFR_CSV_HEADER):
+            failures.append(_failure(
+                row_number, row[0].strip() if row else '',
+                f'expected {len(VFR_CSV_HEADER)} columns, found {len(row)}'))
+            continue
+
+        name = row[0].strip()
+        if not row[10].strip() and not row[11].strip():
+            if name and all(not cell.strip() for cell in row[1:]):
+                continue  # region header, for example ENGLAND
+            failures.append(_failure(
+                row_number, name, 'missing ARP latitude or longitude'))
+            continue
+
+        try:
+            location = _location(row[10], row[11])
+        except ValueError as error:
+            failures.append(_failure(row_number, name, str(error)))
+            continue
+
+        site_type = row[6].strip() or None
+        published, frequency_mhz, frequency_khz, reason = _frequency(
+            row[53], site_type)
+        if reason is not None:
+            failures.append(_failure(row_number, name, reason))
+
+        try:
+            elevation = _elevation(row[12])
+        except ValueError as error:
+            elevation = None
+            failures.append(_failure(row_number, name, str(error)))
+
+        site = {
+            'name': name,
+            'icao': row[1].strip() or None,
+            'type': site_type,
+            'status': row[5].strip() or None,
+            'location': location,
+            'elevation_ft': elevation,
+            'ident': row[52].strip() or None,
+            'remarks': row[55].strip() or None,
+            'civ_mil': row[49].strip() or None,
+            'frequency_published': published,
+            'frequency_mhz': frequency_mhz,
+            'frequency_khz': frequency_khz,
+            'charts': [label for label, index in (
+                ('SENG', 58), ('NENG', 59), ('SCOT', 60))
+                if row[index].strip()],
+            'panels': [number for number in range(1, 9)
+                       if row[60 + number].strip()],
+            'london_heli': bool(row[69].strip()),
+            'source': f'NATS VFR database {date}',
+        }
+        sites.append(site)
+
+    sites.sort(key=lambda site: (
+        site['name'], site['location']['lat'], site['location']['lng']))
+    return sites, failures
+
+
+def parse_vrp_csv(text: str, date: str) -> typing.Tuple[
+        typing.List[dict], typing.List[dict]]:
+    """
+    Parse the VRP CSV into ``vrps.json`` records.
+
+    Each printed aerodrome/ICAO pair becomes one ``aerodromes`` entry; comma
+    separated cells are split and must stay aligned. Only records with the
+    same name and exactly the same coordinates are merged, joining their
+    aerodrome lists. A bad row is reported and skipped.
+
+    :param text: The decoded CSV text.
+    :param date: The dataset date, used in ``source``.
+    :return: ``(vrps, failures)`` sorted by name, latitude and longitude.
+    """
+    reader = csv.reader(io.StringIO(text, newline=''))
+    try:
+        header = next(reader)
+    except StopIteration:
+        raise ValueError('VRP CSV is empty') from None
+    _check_header(header, VRP_CSV_HEADER, 'VRP CSV')
+
+    records = []
+    by_key = {}
+    failures = []
+    for row_number, row in enumerate(reader, start=2):
+        if all(cell.strip() == '' for cell in row):
+            continue
+        if len(row) != len(VRP_CSV_HEADER):
+            failures.append(_failure(
+                row_number, row[0].strip() if row else '',
+                f'expected {len(VRP_CSV_HEADER)} columns, found {len(row)}'))
+            continue
+
+        name = row[0].strip()
+        try:
+            location = _location(row[1], row[2])
+        except ValueError as error:
+            failures.append(_failure(row_number, name, str(error)))
+            continue
+
+        aerodrome_names = [value.strip() for value in row[3].split(',')
+                           if value.strip()]
+        icaos = [value.strip() for value in row[4].split(',')
+                 if value.strip()]
+        if not icaos:
+            icaos = [None] * len(aerodrome_names)
+        if len(aerodrome_names) != len(icaos):
+            failures.append(_failure(
+                row_number, name,
+                f'{len(aerodrome_names)} aerodromes but '
+                f'{len(icaos)} ICAO codes'))
+            continue
+
+        valid_from = row[5].strip()
+        aerodromes = [
+            {'name': aerodrome, 'icao': icao or None,
+             'valid_from': valid_from}
+            for aerodrome, icao in zip(aerodrome_names, icaos)
+        ]
+        key = (name, location['lat'], location['lng'])
+        if key in by_key:
+            by_key[key]['aerodromes'].extend(aerodromes)
+            continue
+
+        record = {
+            'name': name,
+            'location': location,
+            'aerodromes': aerodromes,
+            'source': f'NATS VRP dataset {date}',
+        }
+        by_key[key] = record
+        records.append(record)
+
+    records.sort(key=lambda record: (
+        record['name'], record['location']['lat'], record['location']['lng']))
+    return records, failures
+
+
+def _cache_entry(
+        dataset: str, directory: pathlib.Path) -> typing.Optional[dict]:
+    """
+    A valid entry in one date directory, or ``None``.
+
+    The manifest must name this dataset and directory date, the file must be a
+    plain name inside the directory, and its SHA-256 must still match.
+    """
+    manifest = _read_manifest(directory)
+    if manifest.get('dataset') != dataset:
+        return None
+    if manifest.get('date') != directory.name:
+        return None
+    filename = manifest.get('file')
+    if not isinstance(filename, str) or not filename:
+        return None
+    if pathlib.PurePosixPath(filename).name != filename:
+        return None
+    path = directory / filename
+    try:
+        content = path.read_bytes()
+    except OSError:
+        return None
+    if hashlib.sha256(content).hexdigest() != manifest.get('sha256'):
+        return None
+    return {'manifest': manifest, 'path': path, 'content': content}
+
+
+def load_cached_dataset(
+        dataset: str,
+        cache_root: typing.Union[str, pathlib.Path, None] = None) -> dict:
+    """
+    The newest valid cached copy of ``dataset``, with its CSV text.
+
+    Date directories are tried newest first. A directory is valid only when
+    its manifest names the dataset and date and the file still matches the
+    manifest SHA-256. The VRP zip is read through its single CSV member.
+
+    :param dataset: ``'vfr'`` or ``'vrp'``.
+    :param cache_root: Cache root; defaults to :func:`default_cache_root`.
+    :return: ``{'dataset', 'date', 'path', 'text', 'manifest'}``.
+    :raises FileNotFoundError: when no valid cached dataset exists.
+    """
+    _check_dataset(dataset)
+    root = (pathlib.Path(cache_root) if cache_root is not None
+            else default_cache_root())
+    base = root / _CACHE_SUBDIRS[dataset]
+    directories = ([path for path in base.iterdir() if path.is_dir()]
+                   if base.is_dir() else [])
+    for directory in sorted(directories, key=lambda path: path.name,
+                            reverse=True):
+        entry = _cache_entry(dataset, directory)
+        if entry is None:
+            continue
+        try:
+            if dataset == VFR_DATASET:
+                _validate_vfr_csv(entry['content'])
+                text = entry['content'].decode('utf-8-sig')
+            else:
+                _, data = _vrp_member(entry['content'])
+                text = data.decode('utf-8-sig')
+        except (UnicodeDecodeError, ValueError):
+            continue
+        return {
+            'dataset': dataset,
+            'date': directory.name,
+            'path': str(entry['path']),
+            'text': text,
+            'manifest': entry['manifest'],
+        }
+    raise FileNotFoundError(
+        f'{dataset}: no valid cached dataset under {base}')

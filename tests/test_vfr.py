@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import tempfile
 import unittest
@@ -19,6 +20,9 @@ import urllib.parse
 import zipfile
 
 import eaip.vfr as vfr
+from scripts.export_all import cli as export_all_cli
+from scripts.export_all import export_all as run_export_all
+from scripts.export_all import main as export_all_main
 
 FIXTURES = pathlib.Path(__file__).resolve().with_name('fixtures')
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / 'scripts' / 'fetch_vfr.py'
@@ -48,6 +52,16 @@ def fixture_bytes(name):
 
 def fixture_text(name):
     return (FIXTURES / name).read_text(encoding='utf-8')
+
+
+def fixture_csv_rows(name):
+    return list(csv.reader(io.StringIO(fixture_text(name), newline='')))
+
+
+def rows_to_csv(rows):
+    buffer = io.StringIO()
+    csv.writer(buffer, lineterminator='\n').writerows(rows)
+    return buffer.getvalue()
 
 
 def make_zip(members):
@@ -470,6 +484,260 @@ class TestRun(TemporaryCache):
         failure = result['failed'][0]
         self.assertEqual(failure['status'], None)
         self.assertIn('no route', failure['error'])
+
+
+class TestVfrExport(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.text = fixture_text('vfr_db_sample.csv')
+        cls.sites, cls.failures = vfr.parse_vfr_csv(cls.text, '2026-10-29')
+        cls.by_name = {site['name']: site for site in cls.sites}
+
+    def test_every_fixture_data_row_is_exported_sorted(self):
+        self.assertEqual(self.failures, [])
+        self.assertEqual([site['name'] for site in self.sites],
+                         ['ALPHA FARM STRIP', 'BRAVO HELIPAD', 'CHARLIE NAVAID',
+                          'DELTA AIRFIELD', 'ECHO NDB'])
+        self.assertTrue(all(site['source'] == 'NATS VFR database 2026-10-29'
+                            for site in self.sites))
+
+    def test_blank_optional_fields_are_null(self):
+        site = self.by_name['ALPHA FARM STRIP']
+        self.assertEqual(site['icao'], None)
+        self.assertEqual(site['type'], 'AD')
+        self.assertEqual(site['status'], 'ACTIVE')
+        self.assertAlmostEqual(site['location']['lat'], 51.75333333333333)
+        self.assertAlmostEqual(site['location']['lng'], -0.7225)
+        self.assertEqual(site['elevation_ft'], 240)
+        self.assertEqual(site['ident'], None)
+        self.assertEqual(site['remarks'], 'Invented row')
+        self.assertEqual(site['civ_mil'], 'CIVIL')
+        self.assertEqual(site['frequency_published'], '')
+        self.assertEqual(site['frequency_mhz'], None)
+        self.assertEqual(site['frequency_khz'], None)
+        self.assertEqual(site['charts'], ['SENG'])
+        self.assertEqual(site['panels'], [1])
+        self.assertEqual(site['london_heli'], False)
+
+    def test_name_is_trimmed_only_and_status_blank_is_null(self):
+        site = self.by_name['DELTA AIRFIELD']
+        self.assertEqual(site['icao'], 'EGDZ')
+        self.assertEqual(site['status'], None)
+        self.assertEqual(site['remarks'], 'Inverted  row with  spacing')
+        self.assertEqual(site['civ_mil'], 'MILITARY/CIVIL')
+        self.assertEqual(site['elevation_ft'], -1)
+        self.assertEqual(site['frequency_published'], '135.13')
+        self.assertEqual(site['frequency_mhz'], '135.130')
+        self.assertEqual(site['frequency_khz'], None)
+        self.assertEqual(site['charts'], ['NENG', 'SCOT'])
+        self.assertEqual(site['panels'], [2, 8])
+        self.assertEqual(site['london_heli'], True)
+
+    def test_nav_frequencies_are_mhz_or_khz_by_unit(self):
+        charlie = self.by_name['CHARLIE NAVAID']
+        self.assertEqual(charlie['frequency_mhz'], '112.500')
+        self.assertEqual(charlie['frequency_khz'], None)
+        echo = self.by_name['ECHO NDB']
+        self.assertEqual(echo['frequency_published'], '386')
+        self.assertEqual(echo['frequency_mhz'], None)
+        self.assertEqual(echo['frequency_khz'], 386)
+
+    def test_an_ambiguous_frequency_is_null_and_reported(self):
+        rows = fixture_csv_rows('vfr_db_sample.csv')
+        bad = list(rows[1])
+        bad[0] = 'BAD FREQUENCY'
+        bad[53] = '386'  # AD frequencies are VHF MHz; 386 is not a VHF value.
+        sites, failures = vfr.parse_vfr_csv(
+            rows_to_csv([rows[0], bad]), '2026-10-29')
+        self.assertEqual(len(sites), 1)
+        self.assertEqual(sites[0]['frequency_published'], '386')
+        self.assertEqual(sites[0]['frequency_mhz'], None)
+        self.assertEqual(sites[0]['frequency_khz'], None)
+        self.assertEqual(len(failures), 1)
+        self.assertIn('frequency', failures[0]['reason'].lower())
+
+    def test_multiple_frequencies_in_one_cell_are_null_and_reported(self):
+        rows = fixture_csv_rows('vfr_db_sample.csv')
+        bad = list(rows[1])
+        bad[0] = 'TWO FREQUENCIES'
+        bad[6] = 'AD'
+        bad[53] = '123.450/129.900'
+        sites, failures = vfr.parse_vfr_csv(
+            rows_to_csv([rows[0], bad]), '2026-10-29')
+        self.assertEqual(sites[0]['frequency_published'], '123.450/129.900')
+        self.assertEqual(sites[0]['frequency_mhz'], None)
+        self.assertEqual(sites[0]['frequency_khz'], None)
+        self.assertEqual(len(failures), 1)
+        self.assertIn('multiple', failures[0]['reason'].lower())
+
+    def test_duplicate_names_are_not_merged_and_sort_by_lat_lon(self):
+        rows = fixture_csv_rows('vfr_db_sample.csv')
+        first = list(rows[1])
+        first[0] = 'DUPLICATE SITE'
+        second = list(first)
+        second[10] = '514513.00N'
+        second[11] = '0004322.00W'
+        sites, _ = vfr.parse_vfr_csv(
+            rows_to_csv([rows[0], second, first]), '2026-10-29')
+        self.assertEqual([site['name'] for site in sites],
+                         ['DUPLICATE SITE', 'DUPLICATE SITE'])
+        self.assertLess(sites[0]['location']['lat'],
+                        sites[1]['location']['lat'])
+
+
+VRP_MULTI = (
+    'VRP name,Latitude,Longitude,Associated Aerodrome,ICAO Code,Valid From\n'
+    'ALPHA JUNCTION,510000N,0010000W,ALPHA FARM,EGZZ,01/10/2025\n'
+    'ALPHA JUNCTION,510000N,0010000W,BRAVO STRIP,EGYY,02/10/2025\n'
+    'ALPHA JUNCTION,510001N,0010000W,CHARLIE STRIP,EGXX,03/10/2025\n'
+    'BRAVO BRIDGE,520000N,0020000W,BRAVO STRIP,,01/10/2025\n'
+    'GUERNSEY POINT,493000.7091N,0023000.4361W,"GUERNSEY, JERSEY",'
+    '"EGJB, EGJJ",04/09/2025\n')
+
+
+class TestVrpExport(unittest.TestCase):
+    def test_vrps_are_sorted_and_only_identical_name_and_coordinates_merge(self):
+        vrps, failures = vfr.parse_vrp_csv(VRP_MULTI, '2026-09-03')
+        self.assertEqual(failures, [])
+        self.assertEqual([vrp['name'] for vrp in vrps],
+                         ['ALPHA JUNCTION', 'ALPHA JUNCTION', 'BRAVO BRIDGE',
+                          'GUERNSEY POINT'])
+        merged, separate = vrps[0], vrps[1]
+        self.assertNotEqual(merged['location'], separate['location'])
+        self.assertEqual([aerodrome['name']
+                          for aerodrome in merged['aerodromes']],
+                         ['ALPHA FARM', 'BRAVO STRIP'])
+        self.assertEqual([aerodrome['valid_from']
+                          for aerodrome in merged['aerodromes']],
+                         ['01/10/2025', '02/10/2025'])
+        self.assertEqual(separate['location']['lat'], 51.000277777777775)
+        self.assertTrue(all(vrp['source'] == 'NATS VRP dataset 2026-09-03'
+                            for vrp in vrps))
+
+    def test_split_aerodromes_and_icaos_stay_aligned(self):
+        vrps, _ = vfr.parse_vrp_csv(VRP_MULTI, '2026-09-03')
+        guernsey = [vrp for vrp in vrps
+                    if vrp['name'] == 'GUERNSEY POINT'][0]
+        self.assertEqual(guernsey['aerodromes'], [
+            {'name': 'GUERNSEY', 'icao': 'EGJB', 'valid_from': '04/09/2025'},
+            {'name': 'JERSEY', 'icao': 'EGJJ', 'valid_from': '04/09/2025'},
+        ])
+        bravo = [vrp for vrp in vrps if vrp['name'] == 'BRAVO BRIDGE'][0]
+        self.assertEqual(bravo['aerodromes'],
+                         [{'name': 'BRAVO STRIP', 'icao': None,
+                           'valid_from': '01/10/2025'}])
+
+
+class TestCachedDatasets(TemporaryCache):
+    def write_vfr_cache(self, date='2026-10-29', body=None):
+        directory = self.root / 'vfr-db' / date
+        directory.mkdir(parents=True)
+        body = fixture_bytes('vfr_db_sample.csv') if body is None else body
+        name = f'VFR-Database-Test-{date}.csv'
+        (directory / name).write_bytes(body)
+        (directory / 'manifest.json').write_text(json.dumps({
+            'dataset': 'vfr',
+            'date': date,
+            'url': 'https://nats-uk.ead-it.com/' + name,
+            'file': name,
+            'sha256': hashlib.sha256(body).hexdigest(),
+        }), encoding='utf-8')
+        return directory
+
+    def write_vrp_cache(self, date='2026-09-03'):
+        directory = self.root / 'vrp' / date
+        directory.mkdir(parents=True)
+        body = vrp_zip_bytes()
+        name = 'EG_VRP_DS_AREA1_FULL_20260903_CSV.zip'
+        (directory / name).write_bytes(body)
+        (directory / 'manifest.json').write_text(json.dumps({
+            'dataset': 'vrp',
+            'date': date,
+            'url': 'https://nats-uk.ead-it.com/' + name,
+            'file': name,
+            'sha256': hashlib.sha256(body).hexdigest(),
+        }), encoding='utf-8')
+        return directory
+
+    def test_loads_the_cached_csv_and_extracts_the_vrp_member(self):
+        self.write_vfr_cache()
+        self.write_vrp_cache()
+        vfr_data = vfr.load_cached_dataset('vfr', self.root)
+        self.assertEqual(vfr_data['date'], '2026-10-29')
+        self.assertEqual(vfr_data['text'], fixture_text('vfr_db_sample.csv'))
+        vrp_data = vfr.load_cached_dataset('vrp', self.root)
+        self.assertEqual(vrp_data['date'], '2026-09-03')
+        self.assertEqual(vrp_data['text'], VRP_CSV.decode())
+
+    def test_the_newest_cache_with_a_matching_hash_wins(self):
+        self.write_vfr_cache('2026-10-29')
+        newer = self.write_vfr_cache('2026-11-01')
+        cached = newer / 'VFR-Database-Test-2026-11-01.csv'
+        cached.write_bytes(b'tampered\n')
+        data = vfr.load_cached_dataset('vfr', self.root)
+        self.assertEqual(data['date'], '2026-10-29')
+
+    def test_a_missing_cache_raises(self):
+        with self.assertRaises(FileNotFoundError):
+            vfr.load_cached_dataset('vfr', self.root)
+
+
+class TestExportAllWithVfr(TemporaryCache):
+    def make_pages(self, date='2026-11-26'):
+        pages = self.root / date
+        pages.mkdir(parents=True)
+        for name in ('EG-ENR-2.1.html', 'EG-ENR-4.1.html',
+                     'EG-ENR-5.1.html'):
+            os.symlink(FIXTURES / name, pages / name)
+        return pages
+
+    def add_caches(self):
+        TestCachedDatasets.write_vfr_cache(self)
+        TestCachedDatasets.write_vrp_cache(self)
+
+    def test_date_export_adds_both_files_and_prints_the_dates_used(self):
+        self.make_pages()
+        self.add_caches()
+        out = self.root / 'out'
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            result = run_export_all(out_dir=out, date='2026-11-26',
+                                    cache_root=self.root)
+            export_all_main(out_dir=out, date='2026-11-26',
+                            cache_root=self.root)
+        self.assertEqual(result['vfr_date'], '2026-10-29')
+        self.assertEqual(result['vrp_date'], '2026-09-03')
+        self.assertEqual(len(result['vfr_sites']), 5)
+        self.assertEqual(len(result['vrps']), 2)
+        self.assertEqual(result['vfr_failures'], [])
+        self.assertEqual(result['vrp_failures'], [])
+        for filename in ('vfr_sites.json', 'vrps.json'):
+            self.assertTrue((out / filename).is_file(), filename)
+        text = output.getvalue()
+        self.assertIn('2026-10-29', text)
+        self.assertIn('2026-09-03', text)
+
+    def test_missing_cache_is_reported_but_other_exports_still_run(self):
+        self.make_pages()
+        out = self.root / 'out'
+        result = run_export_all(out_dir=out, date='2026-11-26',
+                                cache_root=self.root)
+        self.assertIsNotNone(result['vfr_error'])
+        self.assertIsNotNone(result['vrp_error'])
+        self.assertIsNone(result['vfr_date'])
+        self.assertFalse((out / 'vfr_sites.json').exists())
+        self.assertFalse((out / 'vrps.json').exists())
+        self.assertTrue((out / 'ctas.json').is_file())
+
+    def test_a_missing_cache_makes_the_cli_exit_one(self):
+        self.make_pages()
+        out = self.root / 'out'
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = export_all_cli([
+                '--date', '2026-11-26', '--cache-root', str(self.root),
+                '--out-dir', str(out)])
+        self.assertEqual(code, 1)
 
 
 class TestCli(TemporaryCache):

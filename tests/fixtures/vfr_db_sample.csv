@@ -2,3 +2,5 @@ NAME,UK Location Indicators - UK AIP GEN 2.4,Postcode,Nearest town,Local Authori
 ALPHA FARM STRIP,,,,,ACTIVE,AD,,,,514512.00N,0004321.00W,240,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,CIVIL,,,,,,Invented row,,,P,,,P,,,,,,,,
 BRAVO HELIPAD,,,,,DISUSED,HELI,,,,554321.00N,0021234.00W,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
 CHARLIE NAVAID,,,,,,NAV,,,,530102.00N,0010203.00E,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,CHR,112.500,,,,,,,,,,,,,,,,
+ DELTA AIRFIELD ,EGDZ,,,,,AD,,,,510000.12N,0010000.34W,-1,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,MILITARY/CIVIL,,,A/G,135.13,,Inverted  row with  spacing,,,,P,P,,P,,,,,,P,P
+ECHO NDB,,,,,ACTIVE,NAV,,,,532015.50N,0023010.25W,N/A,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,ECH,386,,,,,P,,,,,,,,P,,,
