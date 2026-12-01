@@ -114,3 +114,14 @@
 - Done: new `scripts/fetch_eaip.py` with `--date`, repeatable `--icao`, `--pages ad2|enr|all`, `--limit`, `--delay` (minimum 1.0), `--force`, `--dry-run`, `--cache-root`; menu first when AD 2 discovery is needed (never with `--icao` or `--pages enr`), then ENR, then sorted AD 2; shared limit/delay, abort stops requests, dry-run writes nothing, exits 0/1/2.
 - Result: 223/223 tests OK (`tests.test_fetch` 41, `tests.test_fetch_cli` 13); dry-run `--icao EGKA,EGKK,EGKR` printed 6 pages and wrote nothing.
 - Issues: a menu failure counts known ENR pages as not attempted but cannot count undiscovered AD 2 pages; `fetch_failures.json` is written per fetch call, though a menu failure stops the run before any later call.
+
+## 2026-11-30 (E11c)
+- Done: `scripts/export_all.py` gained `--date`/`--pages-dir` (mutually exclusive), `--cache-root` and `--out-dir`; it prints the page directory and AD 2 count, warns on a missing/mismatched `manifest.json`, and falls back to fixture ENR pages only when the page directory has none.
+- Done: AD 2 page and row failures are isolated per page/row, listed with ICAO in `ad2_failures.json`, and make the CLI exit 1 after all other output is written; invalid boundaries stay reported by name/reason and are never repaired.
+- Result: 231/231 tests OK; `--date 2026-11-26` read 3 AD 2 pages (cache holds fewer than 116), 0 AD 2 failures, ctrs 2 / atzs 3; ENR came from fixtures because the cache has no ENR pages; polycheck 0 bad in ctas/ctrs/tma/danger/atzs.
+- Next: fetch the remaining 113 AD 2 pages and the three ENR pages into the 2026-11-26 cache before treating the live export as complete; `out-live/` is not gitignored.
+
+## 2026-12-01 (E11d)
+- Done: removed the ENR fallback for `--date`/`--pages-dir`; every page now comes from that directory, and a missing required ENR page fails before any output with the page and directory named.
+- Done: `out-live/` is gitignored (the edit was already present in the uncommitted work and was kept).
+- Result: 232/232 tests OK; the default `scripts/export_all.py` run still reads `tests/fixtures` (2 AD 2 pages, 0 failures) and exits 0.

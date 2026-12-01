@@ -138,13 +138,18 @@ class TestExportAD2(unittest.TestCase):
 class TestExportAD2Strictness(unittest.TestCase):
 
     def test_unparseable_page_is_reported_by_name(self):
-        result = export_ad2_airspaces({'broken-page.html': '<html></html>'})
+        result = export_ad2_airspaces(
+            {'EG-AD-2.EGZZ.html': '<html></html>'})
         self.assertEqual(result['ctrs'], [])
         self.assertEqual(result['atzs'], [])
         self.assertEqual(len(result['skipped']), 1)
-        self.assertEqual(result['skipped'][0]['name'], 'broken-page.html')
+        self.assertEqual(result['skipped'][0]['name'], 'EG-AD-2.EGZZ.html')
         self.assertIn('failed to parse',
                       result['skipped'][0]['reason'].lower())
+        self.assertEqual(len(result['failures']), 1)
+        self.assertEqual(result['failures'][0]['icao'], 'EGZZ')
+        self.assertIn('failed to parse',
+                      result['failures'][0]['reason'].lower())
 
     def test_duplicate_name_keeps_enr_record(self):
         enr = {
@@ -207,6 +212,40 @@ class TestExportAD2Strictness(unittest.TestCase):
         self.assertEqual(result['skipped'][0]['icao'], 'EGZZ')
         self.assertIn('expected 7 cells',
                       result['skipped'][0]['reason'])
+        self.assertEqual(result['failures'], result['skipped'])
+
+    def test_bad_rows_do_not_lose_other_rows_on_the_page(self):
+        circle = 'A circle, 2 NM radius, centred at 510000N 0000000W'
+
+        class FakeAirfield:
+            icao = 'EGZZ'
+            data = {'2.17': {'data': [
+                [], [],
+                ['GOOD ATZ\n' + circle,
+                 'Upper limit: 2000 FT ALT\nLower limit: SFC',
+                 'D', '-', '-', '-', '-'],
+                ['BAD CTR\n' + circle,
+                 'Upper limit: 3000 FT ALT\nLower limit: SFC',
+                 'D\nG', '-', '-', '-', '-'],
+                ['BAD ATZ\nnonsense boundary',
+                 'Upper limit: 2000 FT ALT\nLower limit: SFC',
+                 'D', '-', '-', '-', '-'],
+            ]}}
+
+        with mock.patch('eaip.get_airfield_from_raw_html',
+                        return_value=FakeAirfield()):
+            result = export_ad2_airspaces({'fake.html': 'ignored'})
+
+        self.assertEqual([entry['name'] for entry in result['atzs']],
+                         ['GOOD ATZ'])
+        self.assertEqual(result['ctrs'], [])
+        failed = {entry['name']: entry for entry in result['failures']}
+        self.assertEqual(set(failed), {'BAD CTR', 'BAD ATZ'})
+        self.assertIn('class', failed['BAD CTR']['reason'])
+        self.assertIn('boundary failed to parse',
+                      failed['BAD ATZ']['reason'])
+        self.assertTrue(all(entry['icao'] == 'EGZZ'
+                            for entry in result['failures']))
 
 
 if __name__ == '__main__':

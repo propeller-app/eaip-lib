@@ -29,6 +29,7 @@ _AD2_EAIP_DATE = datetime.datetime(2026, 1, 22)
 _UPPER_LIMIT_RE = re.compile(r'Upper limit:\s*(.+)', re.IGNORECASE)
 _LOWER_LIMIT_RE = re.compile(r'Lower limit:\s*(.+)', re.IGNORECASE)
 _CLASS_SPLIT_RE = re.compile(r'[^A-Za-z]+')
+_AD2_FILENAME_RE = re.compile(r'^EG-AD-2\.([A-Za-z0-9]+)\.html$')
 
 # Records whose chart frequency James checked against the CAA 1:500 000 chart
 # (E8d). The chart values and MATCH/DIFFER/NONE kinds live in
@@ -347,6 +348,14 @@ def _ad2_limits(airspace: typing.Any, name: str) -> typing.Tuple[str, str]:
             _normalise_limit(lower.group(1), name))
 
 
+def _ad2_icao(filename: str) -> str:
+    """
+    The ICAO code in an AD-2 page filename, or ``''`` when it has none.
+    """
+    match = _AD2_FILENAME_RE.match(filename)
+    return match.group(1).upper() if match is not None else ''
+
+
 def export_ad2_airspaces(
         pages: typing.Mapping[str, str]
 ) -> typing.Dict[str, typing.List[dict]]:
@@ -359,16 +368,30 @@ def export_ad2_airspaces(
     ``name``, ``boundary`` and ``source``. ``source`` is ``'<ICAO> AD 2.17'``.
 
     A page that cannot be parsed (including a page with no AD 2.17 table) is
-    reported in ``skipped`` under the fixture filename. A 2.17 row that is not
-    a CTR or ATZ, or whose boundary cannot be parsed, is reported under its
-    designation with the aerodrome ICAO. More than one class in a CTR raises
-    :class:`ValueError` instead of guessing.
+    reported in ``skipped`` and ``failures`` under the fixture filename, with
+    the ICAO taken from that filename. A bad 2.17 row does not stop the rest of
+    the page: a row that is not a CTR or ATZ is reported in ``skipped``; a row
+    whose boundary, limits or class cannot be parsed is reported in both
+    ``skipped`` and ``failures`` under its designation, with the aerodrome
+    ICAO. Invalid geometry is never repaired or guessed.
 
     :param pages: Mapping of fixture filename to AD-2 HTML text.
     :return: ``{'ctrs': [...], 'atzs': [...], 'skipped': [{'name', 'reason',
-        'icao'}]}`` in filename and document order.
+        'icao'}], 'failures': [{'name', 'reason', 'icao'}]}`` in filename and
+        document order. Every failed page or row is in ``failures``; every
+        skipped or failed row is in ``skipped``.
     """
-    result = {'ctrs': [], 'atzs': [], 'skipped': []}
+    result = {
+        'ctrs': [], 'atzs': [], 'skipped': [], 'failures': [],
+    }
+
+    def fail(name: str, reason: str, icao: str) -> None:
+        result['skipped'].append({
+            'name': name, 'reason': reason, 'icao': icao,
+        })
+        result['failures'].append({
+            'name': name, 'reason': reason, 'icao': icao,
+        })
 
     for filename in sorted(pages):
         try:
@@ -379,74 +402,65 @@ def export_ad2_airspaces(
             icao = airfield.icao
             rows = airfield.data['2.17']['data'] or []
         except Exception as error:  # noqa: BLE001 - report the page by name
-            result['skipped'].append({
-                'name': filename,
-                'reason': f'page failed to parse: {error}',
-                'icao': '',
-            })
+            fail(filename, f'page failed to parse: {error}',
+                 _ad2_icao(filename))
             continue
 
         for index, row in enumerate(rows[2:], start=3):
-            if len(row) != 7:
-                result['skipped'].append({
-                    'name': f'{filename} row {index}',
-                    'reason': f'expected 7 cells, found {len(row)}',
-                    'icao': icao,
-                })
-                continue
-
-            airspace = Airspace(airfield, row)
-            designation = ' '.join(str(airspace.designation).split())
-            target = _ad2_target(designation)
-            if target is None:
-                result['skipped'].append({
-                    'name': designation,
-                    'reason': 'not a CTR or ATZ',
-                    'icao': icao,
-                })
-                continue
-
+            designation = f'{filename} row {index}'
             try:
+                if len(row) != 7:
+                    raise ValueError(
+                        f'expected 7 cells, found {len(row)}')
+
+                airspace = Airspace(airfield, row)
+                designation = ' '.join(str(airspace.designation).split())
+                target = _ad2_target(designation)
+                if target is None:
+                    result['skipped'].append({
+                        'name': designation,
+                        'reason': 'not a CTR or ATZ',
+                        'icao': icao,
+                    })
+                    continue
+
                 boundary = parse_ad2_boundary(
                     _ad2_boundary_text(airspace))
-            except BoundaryError as error:
-                result['skipped'].append({
-                    'name': designation,
-                    'reason': f'boundary failed to parse: {error}',
-                    'icao': icao,
-                })
-                continue
+                source = f'{icao} {_AD2_SECTION}'
+                points = [dict(point) for point in boundary['points']]
 
-            source = f'{icao} {_AD2_SECTION}'
-            points = [dict(point) for point in boundary['points']]
+                if target == 'atzs':
+                    result['atzs'].append({
+                        'name': designation,
+                        'boundary': points,
+                        'source': source,
+                    })
+                    continue
 
-            if target == 'atzs':
-                result['atzs'].append({
+                upper_limit, lower_limit = _ad2_limits(airspace, designation)
+                result['ctrs'].append({
                     'name': designation,
+                    'upper_limit': upper_limit,
+                    'lower_limit': lower_limit,
+                    '_class': _single_class(
+                        str(airspace.class_), designation),
+                    'frequency': '',
+                    'frequency_eaip': '',
+                    'frequency_on_chart': False,
+                    'frequency_verified': False,
+                    'frequency_annotation': '',
+                    'frequency_ambiguous': False,
+                    'squawk': '',
                     'boundary': points,
+                    'band_index': 0,
+                    'frequencies': [],
+                    'exclusions': [],
                     'source': source,
                 })
-                continue
-
-            upper_limit, lower_limit = _ad2_limits(airspace, designation)
-            result['ctrs'].append({
-                'name': designation,
-                'upper_limit': upper_limit,
-                'lower_limit': lower_limit,
-                '_class': _single_class(str(airspace.class_), designation),
-                'frequency': '',
-                'frequency_eaip': '',
-                'frequency_on_chart': False,
-                'frequency_verified': False,
-                'frequency_annotation': '',
-                'frequency_ambiguous': False,
-                'squawk': '',
-                'boundary': points,
-                'band_index': 0,
-                'frequencies': [],
-                'exclusions': [],
-                'source': source,
-            })
+            except BoundaryError as error:
+                fail(designation, f'boundary failed to parse: {error}', icao)
+            except Exception as error:  # noqa: BLE001 - keep the other rows
+                fail(designation, str(error), icao)
 
     return result
 
@@ -464,8 +478,9 @@ def merge_ad2_airspaces(
 
     :param enr_result: Result of :func:`export_airspaces`.
     :param ad2_result: Result of :func:`export_ad2_airspaces`.
-    :return: A new dict with ``ctas``, ``ctrs``, ``tma``, ``atzs`` and
-        ``skipped`` lists. ENR entries are not copied or modified.
+    :return: A new dict with ``ctas``, ``ctrs``, ``tma``, ``atzs``,
+        ``skipped`` and ``failures`` lists. ENR entries are not copied or
+        modified.
     """
     merged = {
         'ctas': list(enr_result.get('ctas') or []),
@@ -473,6 +488,7 @@ def merge_ad2_airspaces(
         'tma': list(enr_result.get('tma') or []),
         'atzs': list(ad2_result.get('atzs') or []),
         'skipped': list(enr_result.get('skipped') or []),
+        'failures': list(ad2_result.get('failures') or []),
     }
 
     enr_names = {_normalise_name(entry['name']) for entry in merged['ctrs']}

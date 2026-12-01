@@ -53,6 +53,7 @@ coverage.xml
 *.cover
 .hypothesis/
 .pytest_cache/
+out-live/
 
 # Translations
 *.mo
