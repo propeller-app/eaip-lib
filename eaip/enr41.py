@@ -3,6 +3,7 @@ import typing
 
 from bs4 import BeautifulSoup
 
+from eaip.amendments import remove_noncurrent_amendments
 from eaip.enr21 import _text_with_breaks
 
 
@@ -208,7 +209,8 @@ def parse_enr41(html: str) -> typing.List[typing.Dict[str, typing.Any]]:
         ``hours_annotations``, ``fra_relevance`` and ``remarks``. Absent parts
         are None or an empty list. Coordinates are WGS84 decimal degrees.
     """
-    soup = BeautifulSoup(html, 'html.parser')
+    soup = remove_noncurrent_amendments(
+        BeautifulSoup(html, 'html.parser'))
     records = []
 
     for row in soup.find_all('tr'):

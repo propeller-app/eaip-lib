@@ -13,6 +13,7 @@ from bs4 import BeautifulSoup
 from urllib.parse import urljoin
 
 from eaip.airfield import Airfield
+from eaip.amendments import remove_noncurrent_amendments
 
 EAIP_INDEX_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/index-en-GB.html'
 EAIP_MENU_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-menu-en-GB.html'
@@ -173,7 +174,8 @@ async def get_airfields_icao(eaip_date: datetime.datetime = None) -> typing.List
     async with aiohttp.ClientSession() as session:
         async with session.get(EAIP_MENU_URL.format(formatted_date)) as resp:
             menu_content = await resp.text()
-            soup = BeautifulSoup(menu_content, 'html.parser')
+            soup = remove_noncurrent_amendments(
+                BeautifulSoup(menu_content, 'html.parser'))
             menu_element = soup.find(id='AD-2details')
             menu_item_elements = menu_element.find_all('div', 'Hx', recursive=False)
 
@@ -191,13 +193,14 @@ def get_airfield_from_raw_html(html: str, eaip_date: datetime.datetime = None) -
     :param eaip_date: The date of eAIP release.
     :return: An airfield.
     """
-    soup = BeautifulSoup(html, 'html.parser')
+    soup = remove_noncurrent_amendments(
+        BeautifulSoup(html, 'html.parser'))
     airfield_element = soup.find(id=re.compile(r'AD-2\.EG\w{2}'))
 
     formatted_date = get_formatted_date(eaip_date)
 
     # Filter out junk that is irrelevant to API
-    for div in airfield_element.find_all('span', {'class': ['sdParams', 'sdTooltip', 'AmdtDeletedAIRAC']}):
+    for div in airfield_element.find_all('span', {'class': ['sdParams', 'sdTooltip']}):
         div.decompose()
 
     airfield_raw_data = {}

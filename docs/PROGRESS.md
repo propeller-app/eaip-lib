@@ -125,3 +125,10 @@
 - Done: removed the ENR fallback for `--date`/`--pages-dir`; every page now comes from that directory, and a missing required ENR page fails before any output with the page and directory named.
 - Done: `out-live/` is gitignored (the edit was already present in the uncommitted work and was kept).
 - Result: 232/232 tests OK; the default `scripts/export_all.py` run still reads `tests/fixtures` (2 AD 2 pages, 0 failures) and exits 0.
+
+## 2026-12-01 (E12)
+- Done: added `eaip/amendments.py:remove_noncurrent_amendments`; live eAIP amendment markup is `AmdtDeletedAIRAC` (old, hidden by default CSS) and `AmdtInsertedAIRAC` (current). The function drops deleted elements and keeps inserted content/structure, used by ENR 2.1/4.1/5.1, AD 2 and both menu parsers.
+- Tests: new `tests/test_amendments.py` (10) covers inline, row, block and each parser path; 242/242 tests OK. Default export unchanged (`out/` byte-identical), 0 AD 2 failures.
+- Live export stops in ENR-2.1 on ABERDEEN CTA 3: the live page marks the arc radius/centre as deleted and prints no inserted replacement, leaving "radiuscentred onto" and "--"; not patched. ENR-5.1/4.1 parse with 0 failures.
+- Next: decide whether the ABERDEEN CTA 3 live phrase is stale or needs a corrected page; do not guess a radius/centre.
+- Issues: `out-live/` was not rewritten by the failed ENR stage; polycheck ran on the previous files (all 0 bad).

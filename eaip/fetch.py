@@ -22,6 +22,8 @@ import urllib.request
 
 from bs4 import BeautifulSoup
 
+from eaip.amendments import remove_noncurrent_amendments
+
 from eaip import (EAIP_AIRFIELD_URL, EAIP_AIRSPACES_URL, EAIP_MENU_URL,
                   airac_effective_date, get_formatted_date)
 
@@ -179,7 +181,8 @@ def parse_menu_icaos(
     """
     if not html:
         return []
-    soup = BeautifulSoup(html, 'html.parser')
+    soup = remove_noncurrent_amendments(
+        BeautifulSoup(html, 'html.parser'))
     container = soup.find(id='AD-2details') or soup
     codes = set()
     for element in container.find_all(id=True):

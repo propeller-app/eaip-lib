@@ -3,6 +3,7 @@ import typing
 
 from bs4 import BeautifulSoup
 
+from eaip.amendments import remove_noncurrent_amendments
 from eaip.airspace.boundary import (BoundaryError, NM_METRES, _COORD,
                                     _COORD_RE, _coordinate, circle_points,
                                     parse_boundary)
@@ -169,7 +170,8 @@ def parse_enr51(html: str) -> typing.List[typing.Dict[str, typing.Any]]:
         with ``<br>`` turned into newlines, or None) and ``activation`` (list of
         printed activation texts, empty when none).
     """
-    soup = BeautifulSoup(html, 'html.parser')
+    soup = remove_noncurrent_amendments(
+        BeautifulSoup(html, 'html.parser'))
     records = []
     section = None
 

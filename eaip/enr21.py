@@ -3,6 +3,8 @@ import typing
 
 from bs4 import BeautifulSoup
 
+from eaip.amendments import remove_noncurrent_amendments
+
 
 _LIMIT_LABELS = ('Upper limit:', 'Lower limit:', 'Minimum limit:', 'Class:')
 _LIMIT_PATTERN = re.compile('|'.join(re.escape(label) for label in _LIMIT_LABELS))
@@ -314,7 +316,8 @@ def parse_enr21(html: str) -> typing.List[typing.Dict[str, typing.Any]]:
         item the collapsed annotation text, or None) and ``remarks`` (str with
         ``<br>`` turned into newlines, or None).
     """
-    soup = BeautifulSoup(html, 'html.parser')
+    soup = remove_noncurrent_amendments(
+        BeautifulSoup(html, 'html.parser'))
     annotations = _annotation_map(soup)
     records = []
     current = None
