@@ -45,6 +45,9 @@ out/
 
 # Unit test / coverage reports
 tests/fixtures/*.html
+# Hand-made discovery fixtures, no NATS content: keep these two in git.
+!tests/fixtures/vfr_resources.html
+!tests/fixtures/vfr_datasets.html
 htmlcov/
 .tox/
 .nox/
