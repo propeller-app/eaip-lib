@@ -132,3 +132,10 @@
 - Live export stops in ENR-2.1 on ABERDEEN CTA 3: the live page marks the arc radius/centre as deleted and prints no inserted replacement, leaving "radiuscentred onto" and "--"; not patched. ENR-5.1/4.1 parse with 0 failures.
 - Next: decide whether the ABERDEEN CTA 3 live phrase is stale or needs a corrected page; do not guess a radius/centre.
 - Issues: `out-live/` was not rewritten by the failed ENR stage; polycheck ran on the previous files (all 0 bad).
+
+## 2026-12-01 (E13)
+- Done: ENR-2.1 boundary failures are isolated per record (like AD 2 rows): `export_airspaces` accepts the failed `(name, message)` pairs and skips only those, and `scripts/export_all.py` writes `enr_failures.json` (name, row_id, error, whitespace-collapsed boundary text; empty list when none) and prints each skipped record; other exceptions still abort.
+- Tests: new `tests/test_export_enr_failures.py` (8) covers skip/report, non-boundary errors still raising, missing boundary still raising, AD-2 merge, empty file and summary/exit code; 250/250 tests OK.
+- Result: default export is byte-identical except the new empty `enr_failures.json`; `--date 2026-11-26 --out-dir out-live` rewrote all files with ctas 382 / ctrs 25 / tma 39 / atzs 106 / danger 226, 0 AD 2 failures and 1 ENR failure (ABERDEEN CTA 3, row 1390); polycheck 0 bad in ctas/ctrs/tma/danger/atzs.
+- Investigation: no deleted value left its `sdParams` behind in the 2026-11-26 cache (881 tag+value deletions, 0 value-only/tag-only), so amendment removal creates no new mispair; the 9 pre-existing mispairs are TAIRSPACE_VERTEX and TFUEL, which no ENR value parser reads. Not fixed.
+- Next: decide the ABERDEEN CTA 3 stale arc phrase or fetch a corrected page; do not guess a radius/centre.

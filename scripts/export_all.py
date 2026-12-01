@@ -48,6 +48,7 @@ OUTPUT_FILES = (
     'vors_skipped.json',
 )
 AD2_FAILURES_FILE = 'ad2_failures.json'
+ENR_FAILURES_FILE = 'enr_failures.json'
 _AD2_FILENAME_RE = re.compile(r'^EG-AD-2\.([A-Za-z0-9]+)\.html$')
 
 
@@ -140,11 +141,13 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     Parse the saved pages and write all caa-map JSON files to ``out_dir``.
 
     AD 2 page and row failures are written to ``ad2_failures.json`` in the
-    output directory; they never stop the other output.
+    output directory; ENR-2.1 boundary failures are written to
+    ``enr_failures.json``. Neither stops the other output, and the latter is
+    written as an empty list when there are none.
 
     :return: ``{'airspaces': ..., 'danger_vors': ..., 'ad2_failures': [...],
-        'pages_dir': str, 'ad2_pages_read': int, 'enr_sources': {...},
-        'warnings': [...]}``.
+        'enr_failures': [...], 'pages_dir': str, 'ad2_pages_read': int,
+        'enr_sources': {...}, 'warnings': [...]}``.
     :raises FileNotFoundError: If the page directory or a required ENR page is
         missing.
     """
@@ -165,15 +168,20 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         documents['ENR-5.1'], documents['ENR-4.1'], str(out_dir))
 
     failures = read_failures + list(airspaces.get('failures') or [])
+    enr_failures = list(airspaces.get('enr_failures') or [])
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / AD2_FAILURES_FILE).write_text(
         json.dumps(failures, ensure_ascii=False, indent=1),
+        encoding='utf-8')
+    (out_dir / ENR_FAILURES_FILE).write_text(
+        json.dumps(enr_failures, ensure_ascii=False, indent=1),
         encoding='utf-8')
 
     return {
         'airspaces': airspaces,
         'danger_vors': danger_vors,
         'ad2_failures': failures,
+        'enr_failures': enr_failures,
         'pages_dir': str(pages_dir),
         'ad2_pages_read': len(ad2_pages),
         'enr_sources': sources,
@@ -215,6 +223,13 @@ def main(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     for failure in failures:
         print(f'  {failure["icao"] or "?"} {failure["name"]}: '
               f'{failure["reason"]}', file=sys.stderr)
+
+    enr_failures = result['enr_failures']
+    print(f'{ENR_FAILURES_FILE}: {len(enr_failures)} failures')
+    for failure in enr_failures:
+        row_id = failure['row_id'] if failure['row_id'] is not None else '-'
+        print(f'  skipped {failure["name"]} (row {row_id}): '
+              f'{failure["error"]}', file=sys.stderr)
     return result
 
 
@@ -246,7 +261,9 @@ def parse_args(argv=None):
 
 
 def cli(argv=None):
-    """Run the command; return 1 when any AD 2 page or row failed."""
+    """
+    Run the command; return 1 when any AD 2 row or ENR-2.1 boundary failed.
+    """
     args = parse_args(argv)
     try:
         result = main(
@@ -256,7 +273,7 @@ def cli(argv=None):
     except (FileNotFoundError, NotADirectoryError) as error:
         print(f'error: {error}', file=sys.stderr)
         return 2
-    return 1 if result['ad2_failures'] else 0
+    return 1 if result['ad2_failures'] or result['enr_failures'] else 0
 
 
 if __name__ == '__main__':

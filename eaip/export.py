@@ -284,6 +284,26 @@ def _boundary(record: typing.Mapping[str, typing.Any],
     return points, list(parsed.get('exclusions') or [])
 
 
+def _cleaned_boundary_text(text: typing.Any) -> str:
+    """
+    A record's lateral-limit text with all whitespace runs collapsed.
+    """
+    return re.sub(r'\s+', ' ', str(text or '')).strip()
+
+
+def _enr_failure(record: typing.Mapping[str, typing.Any],
+                 message: str) -> dict:
+    """
+    One ``enr_failures.json`` entry for a record whose boundary did not parse.
+    """
+    return {
+        'name': record['name'],
+        'row_id': record.get('row_id'),
+        'error': message,
+        'boundary_text': _cleaned_boundary_text(record.get('boundary_text')),
+    }
+
+
 def _normalise_name(name: str) -> str:
     """
     Case- and spacing-insensitive form used to detect duplicate airspace names.
@@ -479,8 +499,8 @@ def merge_ad2_airspaces(
     :param enr_result: Result of :func:`export_airspaces`.
     :param ad2_result: Result of :func:`export_ad2_airspaces`.
     :return: A new dict with ``ctas``, ``ctrs``, ``tma``, ``atzs``,
-        ``skipped`` and ``failures`` lists. ENR entries are not copied or
-        modified.
+        ``skipped``, ``failures`` (AD-2) and ``enr_failures`` (ENR-2.1
+        boundary) lists. ENR entries are not copied or modified.
     """
     merged = {
         'ctas': list(enr_result.get('ctas') or []),
@@ -489,6 +509,7 @@ def merge_ad2_airspaces(
         'atzs': list(ad2_result.get('atzs') or []),
         'skipped': list(enr_result.get('skipped') or []),
         'failures': list(ad2_result.get('failures') or []),
+        'enr_failures': list(enr_result.get('enr_failures') or []),
     }
 
     enr_names = {_normalise_name(entry['name']) for entry in merged['ctrs']}
@@ -519,17 +540,16 @@ def export_airspaces_with_ad2(
     CTA and TMA data are exactly the ENR-2.1 export; only CTRs are extended and
     a new ``atzs`` list is added.
 
+    A record whose boundary fails to parse is skipped and listed in
+    ``enr_failures``; the other records and the AD-2 rows are still exported.
+
     :param enr_html: The eAIP ENR-2.1 HTML document.
     :param ad2_pages: Mapping of AD-2 fixture filename to HTML text.
     :return: The merged result from :func:`merge_ad2_airspaces`.
-    :raises ValueError: If any ENR boundary fails to parse.
     """
     records = parse_enr21(enr_html)
     boundaries, failed = parse_boundaries(records)
-    if failed:
-        raise ValueError(
-            f'{len(failed)} boundaries failed to parse: {failed}')
-    enr_result = export_airspaces(records, boundaries)
+    enr_result = export_airspaces(records, boundaries, failed)
     ad2_result = export_ad2_airspaces(ad2_pages)
     return merge_ad2_airspaces(enr_result, ad2_result)
 
@@ -537,6 +557,8 @@ def export_airspaces_with_ad2(
 def export_airspaces(
         records: typing.Iterable[typing.Mapping[str, typing.Any]],
         boundaries: typing.Mapping[str, typing.Mapping[str, typing.Any]],
+        boundary_failures: typing.Optional[
+            typing.Iterable[typing.Tuple[str, str]]] = None,
 ) -> typing.Dict[str, typing.List[dict]]:
     """
     Export ENR-2.1 records in caa-map's CTA, CTR and TMA JSON shapes.
@@ -546,6 +568,12 @@ def export_airspaces(
     whose name contains no CTA/CTR/TMA keyword (FIR, UIR, OCA) are listed in
     ``skipped`` with a reason. Name routing raises when a name matches more
     than one keyword.
+
+    A record named in ``boundary_failures`` (the second element returned by
+    :func:`eaip.airspace.boundary.parse_boundaries`) is skipped and reported in
+    ``enr_failures`` under ``name``, ``row_id``, ``error`` and
+    ``boundary_text`` (whitespace-collapsed). Only boundary parse failures are
+    isolated this way; every other invalid record still raises.
 
     Entry keys are always ``name``, ``upper_limit``, ``lower_limit``,
     ``_class``, ``frequency``, ``frequency_eaip``, ``frequency_on_chart``,
@@ -568,13 +596,26 @@ def export_airspaces(
     :param boundaries: The parsed mapping from
         :func:`eaip.airspace.boundary.parse_boundaries` (first element of its
         return value), keyed by record name.
+    :param boundary_failures: Optional ``(name, error message)`` pairs from
+        :func:`eaip.airspace.boundary.parse_boundaries` (its second element).
+        Records with these names are skipped and reported in ``enr_failures``.
     :return: ``{'ctas': [...], 'ctrs': [...], 'tma': [...],
-        'skipped': [{'name', 'reason'}]}`` in document order.
+        'skipped': [{'name', 'reason'}],
+        'enr_failures': [{'name', 'row_id', 'error', 'boundary_text'}]}`` in
+        document order.
     """
-    result = {'ctas': [], 'ctrs': [], 'tma': [], 'skipped': []}
+    result = {
+        'ctas': [], 'ctrs': [], 'tma': [], 'skipped': [], 'enr_failures': [],
+    }
+    failure_messages = dict(boundary_failures or [])
 
     for record in records:
         name = record['name']
+        if name in failure_messages:
+            result['enr_failures'].append(
+                _enr_failure(record, failure_messages[name]))
+            continue
+
         keyword = _route(name)
         if keyword is None:
             result['skipped'].append(
@@ -625,24 +666,22 @@ def write_airspace_files(
     ``skipped_airspaces.json``. With ``ad2_pages`` it also merges AD-2 2.17
     CTR/ATZ rows and writes ``atzs.json``; ``ctas.json`` and ``tma.json`` are
     unchanged from the ENR-2.1-only export. Files use UTF-8 and one-space
-    indentation. The directory is created if needed. A boundary parse failure
-    raises instead of writing a partial export.
+    indentation. The directory is created if needed. A record whose boundary
+    fails to parse is skipped and reported in ``enr_failures`` rather than
+    stopping the export; every other invalid record still raises.
 
     :param html: The eAIP ENR-2.1 HTML document.
     :param out_dir: Directory to write the files into.
     :param ad2_pages: Optional mapping of AD-2 fixture filename to HTML text.
     :return: The same dict as :func:`export_airspaces`, plus ``atzs`` when
         ``ad2_pages`` is given.
-    :raises ValueError: If a boundary fails to parse, or a record is invalid.
+    :raises ValueError: If a record is invalid in any way other than a
+        boundary parse failure.
     """
     if ad2_pages is None:
         records = parse_enr21(html)
         boundaries, failed = parse_boundaries(records)
-        if failed:
-            raise ValueError(
-                f'{len(failed)} boundaries failed to parse: {failed}')
-
-        result = export_airspaces(records, boundaries)
+        result = export_airspaces(records, boundaries, failed)
         files = _FILES
     else:
         result = export_airspaces_with_ad2(html, ad2_pages)
