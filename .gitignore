@@ -40,6 +40,9 @@ pip-delete-this-directory.txt
 # Generated export output
 out/
 
+# Scratch folder for one-off research (e.g. downloaded datasets)
+/tmp/
+
 # Unit test / coverage reports
 tests/fixtures/*.html
 htmlcov/
