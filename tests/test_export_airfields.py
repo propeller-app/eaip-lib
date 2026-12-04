@@ -20,7 +20,8 @@ def _table(rows):
     return f'<table>{body}</table>'
 
 
-def _page(name, rows_2_12=None, rows_2_18=None, extra_2_2=None):
+def _page(name, rows_2_12=None, rows_2_18=None, extra_2_2=None,
+          rows_2_24=None):
     """A minimal AD 2 page for fields the fixtures do not contain."""
     rows_2_2 = [
         ['1', 'ARP coordinates and site at AD',
@@ -28,6 +29,12 @@ def _page(name, rows_2_12=None, rows_2_18=None, extra_2_2=None):
         ['3', 'Elevation / Reference temperature / Mean Low Temperature',
          '100 FT / 20 °C / -'],
     ] + (extra_2_2 or [])
+    charts = ''
+    if rows_2_24 is not None:
+        charts = (
+            '<div id="EGZZ-AD-2.24"><h4 class="Title">'
+            'EGZZ AD 2.24 CHARTS RELATED TO AN AERODROME</h4>'
+            f'{_table(rows_2_24)}</div>')
     return (
         '<html><body><div id="AD-2.EGZZ">'
         '<div id="EGZZ-AD-2.1"><h4 class="Title">'
@@ -44,7 +51,8 @@ def _page(name, rows_2_12=None, rows_2_18=None, extra_2_2=None):
         '</h4>'
         + (_table([[], []] + rows_2_18) if rows_2_18 is not None else '')
         + '</div>'
-        '</div></body></html>'
+        + charts
+        + '</div></body></html>'
     )
 
 
@@ -129,6 +137,108 @@ class TestExportAirfields(unittest.TestCase):
         page = _page('Test Airfield')
         record = export_airfields({'EG-AD-2.EGZZ.html': page})[0]
         self.assertEqual(record['name'], 'Test Airfield')
+
+    def test_services_keep_rows_order_and_inherit_blank_designation(self):
+        page = _page(
+            'Test Airfield',
+            rows_2_18=[
+                ['APP', 'TEST APPROACH', '123.450\nDOC 25 NM/4000 FT.',
+                 '-', '-', 'See AD 2.22 Section 3',
+                 'VDF 510000.00N 0010000.00W On AD.'],
+                ['', 'TEST TOWER', '123.450', '-', '-', 'As directed', '-'],
+                ['OTHER', 'TEST RADIO', '-', '-', '-', 'O/R',
+                 'Radio only'],
+            ],
+        )
+        record = export_airfields({'EG-AD-2.EGZZ.html': page})[0]
+        self.assertEqual(record['services'], [
+            {
+                'designation': 'APP',
+                'callsign': 'TEST APPROACH',
+                'frequency': '123.450 DOC 25 NM/4000 FT.',
+                'frequency_mhz': 123.45,
+                'remarks': 'VDF 510000.00N 0010000.00W On AD.',
+                'hours': 'See AD 2.22 Section 3',
+            },
+            {
+                'designation': 'APP',
+                'callsign': 'TEST TOWER',
+                'frequency': '123.450',
+                'frequency_mhz': 123.45,
+                'remarks': '-',
+                'hours': 'As directed',
+            },
+            {
+                'designation': 'OTHER',
+                'callsign': 'TEST RADIO',
+                'frequency': '-',
+                'frequency_mhz': None,
+                'remarks': 'Radio only',
+                'hours': 'O/R',
+            },
+        ])
+
+    def test_vdf_is_true_only_when_a_remark_states_it(self):
+        with_vdf = _page(
+            'Test Airfield',
+            rows_2_18=[
+                ['APP', 'TEST APPROACH', '123.450', '-', '-', 'H24',
+                 'VDF510000N 0010000W On AD.'],
+            ],
+        )
+        without_vdf = _page(
+            'Test Airfield',
+            rows_2_18=[
+                ['APP', 'TEST APPROACH', '123.450', '-', '-', 'H24', '-'],
+            ],
+        )
+        self.assertTrue(export_airfields(
+            {'EG-AD-2.EGZZ.html': with_vdf})[0]['vdf'])
+        self.assertFalse(export_airfields(
+            {'EG-AD-2.EGZZ.html': without_vdf})[0]['vdf'])
+
+    def test_instrument_approach_charts_are_section_8_chart_titles(self):
+        page = _page(
+            'Test Airfield',
+            rows_2_24=[
+                ['AERODROME CHART - ICAO'], ['AD 2.EGZZ-2-1'],
+                ['INSTRUMENT APPROACH CHART ILS/DME RWY 09 - ICAO'],
+                ['AD 2.EGZZ-8-1'],
+                ['INSTRUMENT APPROACH PROCEDURE CODING TABLES - RNP RWY 09'],
+                ['AD 2.EGZZ-8-2'],
+                ['INSTRUMENT APPROACH CHART RNP RWY 27 - ICAO'],
+                ['AD 2.EGZZ-8-3'],
+            ],
+        )
+        record = export_airfields({'EG-AD-2.EGZZ.html': page})[0]
+        self.assertEqual(record['instrument_approach_charts'], [
+            'INSTRUMENT APPROACH CHART ILS/DME RWY 09 - ICAO',
+            'INSTRUMENT APPROACH CHART RNP RWY 27 - ICAO',
+        ])
+
+    def test_instrument_approach_charts_empty_when_read_and_none_present(self):
+        page = _page(
+            'Test Airfield',
+            rows_2_24=[['AERODROME CHART - ICAO'], ['AD 2.EGZZ-2-1']],
+        )
+        record = export_airfields({'EG-AD-2.EGZZ.html': page})[0]
+        self.assertEqual(record['instrument_approach_charts'], [])
+
+    def test_instrument_approach_charts_null_when_section_cannot_be_read(self):
+        no_section = _page('Test Airfield')
+        unreadable = _page(
+            'Test Airfield',
+            rows_2_24=[['AERODROME CHART - ICAO']],
+        )
+        for page in (no_section, unreadable):
+            record = export_airfields({'EG-AD-2.EGZZ.html': page})[0]
+            self.assertIsNone(record['instrument_approach_charts'])
+
+    def test_name_source_keeps_the_printed_case(self):
+        page = _page('LONDON GATWICK')
+        record = export_airfields({'EG-AD-2.EGZZ.html': page})[0]
+        self.assertEqual(record['name'], 'London Gatwick')
+        self.assertEqual(record['name_source'], 'LONDON GATWICK')
 
     def test_write_airfields_file_sorts_and_writes_json(self):
         pages = dict(reversed(list(self.pages.items())))

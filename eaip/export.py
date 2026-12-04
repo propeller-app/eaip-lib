@@ -21,6 +21,15 @@ _FILES = (('ctas', 'ctas.json'), ('ctrs', 'ctrs.json'),
           ('tma', 'tma.json'), ('skipped', 'skipped_airspaces.json'))
 _FL_RE = re.compile(r'^FL\s+(\d+)$')
 _FREQUENCY_RE = re.compile(r'^(\d+(?:\.\d+)?)\s*(?:MHz)?$')
+_SERVICE_FREQUENCY_RE = re.compile(r'\d{3}\.\d{3}')
+# The eAIP prints the coordinates directly after the letters ("VDF505009.73N"),
+# so there is no word boundary after VDF.
+_VDF_RE = re.compile(r'\bVDF', re.IGNORECASE)
+# AD 2.24 chart file identifiers look like "AD 2.EGKK-8-1" or, on EGPG,
+# "AD 2-EGPG-8-1". The middle number is the AD 2.24 subsection.
+_CHART_ID_RE = re.compile(
+    r'AD\s*2[.\-]\s*[A-Z]{4}-(\d+)-\d+', re.IGNORECASE)
+_INSTRUMENT_APPROACH_CHART_PREFIX = 'INSTRUMENT APPROACH CHART'
 _DOC_RE = re.compile(r'\bDOC\s+(\d+(?:\.\d+)?)\s*NM', re.IGNORECASE)
 _BARE_NOTE_RE = re.compile(r'^\(?\s*Note\s+\d+\s*\)?\.?$', re.IGNORECASE)
 _CLASS_RE = re.compile(r'^[A-G]$')
@@ -446,6 +455,92 @@ def _airfield_name(airfield: typing.Any) -> str:
     return name
 
 
+def _airfield_name_source(airfield: typing.Any) -> typing.Optional[str]:
+    """
+    The AD 2.1 name exactly as printed, before any title-casing.
+
+    Only runs of whitespace are collapsed; case and punctuation are kept.
+    """
+    section = _airfield_section(airfield, 'AERODROME LOCATION INDICATOR')
+    text = str((section or {}).get('raw') or '').replace('\xa0', ' ')
+    parts = re.split(r'[—–]', text, maxsplit=1)
+    name = ' '.join(parts[1].split()) if len(parts) > 1 else ''
+    return name or None
+
+
+def _cell_text(value: typing.Any) -> str:
+    """Table-cell text with runs of whitespace collapsed to single spaces."""
+    return ' '.join(str(value).replace('\xa0', ' ').split())
+
+
+def _airfield_services(airfield: typing.Any) -> typing.List[dict]:
+    """
+    Every AD 2.18 row in printed order.
+
+    ``designation`` is the printed service-designation column carried down over
+    blank rows. ``frequency`` is the frequency cell as printed (whitespace
+    collapsed) and ``frequency_mhz`` is the first ``xxx.xxx`` in it as MHz, or
+    ``None`` when the cell prints no frequency. ``hours`` and ``remarks`` are
+    the printed columns 6 and 7.
+    """
+    services = []
+    designation = ''
+    for row in _airfield_rows(airfield, 'COMMUNICATION FACILITIES'):
+        if not any(str(cell).strip() for cell in row):
+            continue
+        if len(row) != 7:
+            raise ValueError(
+                f'AD 2.18 row has {len(row)} cells, expected 7')
+        if str(row[0]).strip():
+            designation = _cell_text(row[0])
+        frequency = _cell_text(row[2])
+        match = _SERVICE_FREQUENCY_RE.search(frequency)
+        frequency_mhz = float(match.group(0)) if match is not None else None
+        services.append({
+            'designation': designation,
+            'callsign': _cell_text(row[1]),
+            'frequency': frequency,
+            'frequency_mhz': frequency_mhz,
+            'remarks': _cell_text(row[6]),
+            'hours': _cell_text(row[5]),
+        })
+    return services
+
+
+def _instrument_approach_charts(
+        airfield: typing.Any) -> typing.Optional[typing.List[str]]:
+    """
+    The AD 2.24 subsection 8 instrument approach chart titles, in printed order.
+
+    Subsection 8 also holds procedure coding tables, SBAS coding data and
+    visual approach profiles; only titles that start with ``INSTRUMENT
+    APPROACH CHART`` are charts and are returned. ``[]`` means the section was
+    read and has no such chart. ``None`` means the section is missing or its
+    title/chart-identifier pairs cannot be read.
+    """
+    section = _airfield_section(airfield, 'CHARTS RELATED TO AN AERODROME')
+    if section is None:
+        return None
+    rows = section.get('data')
+    if not isinstance(rows, list) or len(rows) % 2:
+        return None
+    titles = []
+    for index in range(0, len(rows), 2):
+        title_row = rows[index]
+        identifier_row = rows[index + 1]
+        if len(title_row) != 1 or len(identifier_row) != 1:
+            return None
+        match = _CHART_ID_RE.search(str(identifier_row[0]))
+        if match is None:
+            return None
+        if match.group(1) != '8':
+            continue
+        title = _cell_text(title_row[0])
+        if title.upper().startswith(_INSTRUMENT_APPROACH_CHART_PREFIX):
+            titles.append(title)
+    return titles
+
+
 def _decimal_degrees(degrees: str, minutes: str, seconds: str,
                      direction: str) -> float:
     """DMS as printed (``510853N``) to signed WGS84 decimal degrees."""
@@ -588,6 +683,7 @@ def _airfield_record(html: str, source: str) -> dict:
     if elevation_ft is None:
         raise ValueError('AD 2.2 aerodrome elevation missing or unparseable')
     frequencies = _airfield_frequencies(airfield)
+    services = _airfield_services(airfield)
     record = {
         'id': str(airfield.icao).upper(),
         'name': _airfield_name(airfield),
@@ -604,6 +700,12 @@ def _airfield_record(html: str, source: str) -> dict:
     # first printed frequency and elevation_ft, not a chart choice.
     record['frequency'] = frequencies[0]['frequency'] if frequencies else ''
     record['elevation'] = elevation_ft
+    record['services'] = services
+    record['instrument_approach_charts'] = _instrument_approach_charts(
+        airfield)
+    record['vdf'] = any(
+        _VDF_RE.search(service['remarks']) for service in services)
+    record['name_source'] = _airfield_name_source(airfield)
     return record
 
 
