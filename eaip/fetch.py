@@ -4,9 +4,9 @@ This module is the only part of the library intended for the fetch command.
 It is deliberately synchronous and offline-testable: :func:`fetch_pages` takes
 an injectable ``opener`` and ``sleep`` so tests never touch the network.
 
-Pages are named by strings: ``menu``, ``ENR-2.1``, ``ENR-4.1``, ``ENR-5.1``
-and ``AD-2.<ICAO>``. Cache filenames match the saved fixtures, for example
-``EG-AD-2.EGKR.html`` and ``EG-ENR-2.1.html``.
+Pages are named by strings: ``menu``, ``ENR-1.6``, ``ENR-2.1``, ``ENR-4.1``,
+``ENR-5.1`` and ``AD-2.<ICAO>``. Cache filenames match the saved fixtures,
+for example ``EG-AD-2.EGKR.html`` and ``EG-ENR-2.1.html``.
 """
 
 import datetime
@@ -27,6 +27,9 @@ from eaip.amendments import remove_noncurrent_amendments
 from eaip import (EAIP_AIRFIELD_URL, EAIP_AIRSPACES_URL, EAIP_MENU_URL,
                   airac_effective_date, get_formatted_date)
 
+ENR16_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-ENR-1.6-en-GB.html'
+"""URL format for the ENR-1.6 radar services and procedures page; ``{0}`` is the date."""
+
 ENR41_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-ENR-4.1-en-GB.html'
 """URL format for the ENR-4.1 radio navigation aids page; ``{0}`` is the date."""
 
@@ -42,7 +45,7 @@ HTTP_TIMEOUT = 60.0
 MAX_CONSECUTIVE_FAILURES = 5
 """Abort after this many consecutive failed live requests."""
 
-ENR_PAGES = ('ENR-2.1', 'ENR-4.1', 'ENR-5.1')
+ENR_PAGES = ('ENR-1.6', 'ENR-2.1', 'ENR-4.1', 'ENR-5.1')
 """ENR pages fetched by name; filenames are ``EG-<page>.html``."""
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -127,6 +130,8 @@ def page_url(
     date_text = get_formatted_date(resolve_date(eaip_date))
     if page == 'menu':
         return EAIP_MENU_URL.format(date_text)
+    if page == 'ENR-1.6':
+        return ENR16_URL.format(date_text)
     if page == 'ENR-2.1':
         return EAIP_AIRSPACES_URL.format(date_text)
     if page == 'ENR-4.1':
@@ -144,7 +149,7 @@ def page_urls(
     """
     Return a mapping of page name to URL.
 
-    Includes ``menu`` and the three ENR pages, plus one ``AD-2.<ICAO>`` entry
+    Includes ``menu`` and the four ENR pages, plus one ``AD-2.<ICAO>`` entry
     per ICAO passed in ``icaos``.
 
     :param eaip_date: Date override, or ``None`` for the latest AIRAC date.
