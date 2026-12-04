@@ -64,6 +64,19 @@ _FMC_LISTENING_FREQUENCY_RE = re.compile(
     r'listening\s+watch\s+(?:only\s+)?on\b.{0,200}?(\d{3}\.\d{3})',
     re.IGNORECASE | re.DOTALL)
 
+# fmcs.json is additive: every printed code stays, including a second code
+# with its own frequency and a code repeated on another aerodrome's page.
+FMC_FILE = 'fmcs.json'
+FMC_FAILURES_FILE = 'fmc_failures.json'
+_FMC_SECTION_NUMBER_RE = re.compile(r'-AD-2\.22\.(\d+)$')
+_FMC_CLAUSE_SPLIT_RE = re.compile(r'(?<=[.;])\s+')
+_FMC_FREQUENCY_RE = re.compile(r'\b\d{3}\.\d{3}\b')
+_FMC_SELECT_RE = re.compile(r'\bselect(?:ing)?\b', re.IGNORECASE)
+_FMC_BOUNDARY_RE = re.compile(
+    r'\b\d{6}[NS]\b|\b\d{7}[EW]\b|arc of a circle', re.IGNORECASE)
+_FMC_AREA_RE = re.compile(
+    r'\barea\b|\bwithin a \d+ NM radius\b', re.IGNORECASE)
+
 # Records whose chart frequency James checked against the CAA 1:500 000 chart
 # (E8d). The chart values and MATCH/DIFFER/NONE kinds live in
 # tests/test_frequency_annotations.py; that test asserts this set equals the
@@ -875,6 +888,236 @@ def _ad2_fmc_squawk(html: str) -> str:
     The chart (primary) FMC squawk for an AD-2 page, or ``''``.
     """
     return _ad2_fmc_squawks(html)[0]
+
+
+def _fmc_section_entries(html: str) -> typing.List[dict]:
+    """
+    Every AD 2.22 Frequency Monitoring Code section as text and subsection.
+
+    The heading is found by its words (``Frequency Monitoring Code``,
+    optionally with ``(FMC)``), never by the changing section number. The
+    printed heading is removed from ``text`` and all whitespace is collapsed;
+    nothing else is changed. ``subsection`` is the number in the section
+    ``div`` id (``7`` for ``...-AD-2.22.7``), or ``''`` when the id has none.
+    Amendment markup is removed first, so deleted text is absent.
+    """
+    soup = remove_noncurrent_amendments(
+        BeautifulSoup(html, 'html.parser'))
+    entries = []
+    for heading in soup.find_all(['h4', 'h5', 'h6']):
+        heading_text = ' '.join(heading.get_text(' ', strip=True).split())
+        if _FMC_HEADING_RE.search(heading_text) is None:
+            continue
+        section = heading.find_parent('div', id=_FMC_SECTION_ID_RE)
+        if section is None:
+            section = heading.parent
+        text = ' '.join(section.get_text(' ', strip=True).split())
+        if text.startswith(heading_text):
+            text = text[len(heading_text):].strip()
+        match = _FMC_SECTION_NUMBER_RE.search(section.get('id') or '')
+        entries.append({
+            'text': text,
+            'subsection': match.group(1) if match is not None else '',
+        })
+    return entries
+
+
+def _fmc_clauses(text: str) -> typing.List[str]:
+    """The printed sentences of an FMC section, in page order."""
+    return [clause.strip()
+            for clause in _FMC_CLAUSE_SPLIT_RE.split(text) if clause.strip()]
+
+
+def _fmc_frequency_strings(clause: str) -> typing.List[str]:
+    """The distinct ``xxx.xxx`` frequencies printed in a clause, in order."""
+    values = []
+    for value in _FMC_FREQUENCY_RE.findall(clause):
+        if value not in values:
+            values.append(value)
+    return values
+
+
+def _fmc_inherited_clause(
+        clauses: typing.List[str],
+        index: int,
+) -> typing.Optional[typing.Tuple[str, str]]:
+    """
+    The nearest earlier listening-watch clause and its one frequency.
+
+    A code such as ``code 5067 ... fulfilling the above criteria`` has no
+    frequency in its own sentence. The reference is explicit, so the nearest
+    earlier ``listening watch`` clause is used when it prints exactly one
+    distinct frequency. Any other result returns ``None``; no older clause is
+    guessed.
+    """
+    for clause in reversed(clauses[:index]):
+        if re.search(r'listening\s+watch', clause, re.IGNORECASE) is None:
+            continue
+        frequencies = _fmc_frequency_strings(clause)
+        if len(frequencies) == 1:
+            return clause, frequencies[0]
+        return None
+    return None
+
+
+def export_fmcs(
+        pages: typing.Mapping[str, str],
+) -> typing.Tuple[typing.List[dict], typing.List[dict]]:
+    """
+    Export one record per aerodrome and printed AD 2.22 FMC code.
+
+    Pages are read in filename order and codes in printed order. A record has
+    ``icao``, ``code`` (four characters as printed, leading zeros kept),
+    ``frequency`` (a list of ``xxx.xxx`` strings as printed), ``text`` (the
+    applicability wording verbatim with whitespace collapsed, including the
+    printed boundary when the clause has one) and ``source``
+    (``'<ICAO> AD 2.22.<subsection>'``). Two codes in one clause give two
+    records with the same frequency and text; a later independent clause keeps
+    its own frequency and text. A code whose clause has no frequency inherits
+    the nearest earlier listening-watch clause only when that clause prints
+    exactly one frequency (the printed ``fulfilling the above criteria``
+    reference); otherwise it is a failure. No code is chosen as primary, no
+    boundary is parsed and the same code on different aerodromes is kept.
+
+    Only the Frequency Monitoring Code section counts. A page without that
+    section is not a failure. A section that prints no code, and any printed
+    code that cannot be paired with one frequency, is returned as a failure
+    with ``icao``, ``source``, ``code`` (``''`` for a whole section) and
+    ``reason``; it is never silently skipped.
+
+    :param pages: Mapping of AD-2 fixture filename to HTML text.
+    :return: ``(records, failures)`` in filename and page order.
+    """
+    records = []
+    failures = []
+    for filename in sorted(pages):
+        icao = _ad2_icao(filename)
+        try:
+            sections = _fmc_section_entries(pages[filename])
+        except Exception as error:  # noqa: BLE001 - keep other pages
+            failures.append({
+                'icao': icao,
+                'source': f'{icao} AD 2.22',
+                'code': '',
+                'reason': f'page failed to parse: {error}',
+            })
+            continue
+
+        for section in sections:
+            text = section['text']
+            source = f'{icao} AD 2.22'
+            if section['subsection']:
+                source = f'{source}.{section["subsection"]}'
+            codes = _fmc_codes(text)
+            if not codes:
+                failures.append({
+                    'icao': icao,
+                    'source': source,
+                    'code': '',
+                    'reason': 'Frequency Monitoring Code section printed '
+                              'no code',
+                })
+                continue
+
+            clauses = _fmc_clauses(text)
+            selecting = [
+                (index, clause) for index, clause in enumerate(clauses)
+                if _FMC_SELECT_RE.search(clause) and _fmc_codes(clause)
+            ]
+            boundary_clauses = [
+                clause for clause in clauses
+                if _FMC_BOUNDARY_RE.search(clause)
+                and not (_FMC_SELECT_RE.search(clause)
+                         and _fmc_codes(clause))
+            ]
+            by_code = {}
+            for index, clause in selecting:
+                for code in _fmc_codes(clause):
+                    by_code.setdefault(code, (clause, index))
+
+            for code in codes:
+                selected = by_code.get(code)
+                if selected is None:
+                    failures.append({
+                        'icao': icao,
+                        'source': source,
+                        'code': code,
+                        'reason': f'code {code} has no selecting clause '
+                                  'with a frequency',
+                    })
+                    continue
+                clause, index = selected
+
+                frequencies = _fmc_frequency_strings(clause)
+                record_text = clause
+                if not frequencies:
+                    inherited = (
+                        _fmc_inherited_clause(clauses, index)
+                        if re.search(r'above\s+criteria', clause, re.IGNORECASE)
+                        else None)
+                    if inherited is None:
+                        failures.append({
+                            'icao': icao,
+                            'source': source,
+                            'code': code,
+                            'reason': f'code {code} has no frequency in its '
+                                      'clause',
+                        })
+                        continue
+                    record_text = f'{inherited[0]} {clause}'
+                    frequencies = [inherited[1]]
+                elif len(frequencies) > 1:
+                    failures.append({
+                        'icao': icao,
+                        'source': source,
+                        'code': code,
+                        'reason': f'code {code} has {len(frequencies)} '
+                                  'frequencies in its clause; not choosing '
+                                  'one',
+                    })
+                    continue
+
+                if (boundary_clauses
+                        and _FMC_BOUNDARY_RE.search(record_text) is None
+                        and _FMC_AREA_RE.search(record_text) is not None):
+                    record_text = (record_text + ' '
+                                   + ' '.join(boundary_clauses))
+
+                records.append({
+                    'icao': icao,
+                    'code': code,
+                    'frequency': list(frequencies),
+                    'text': record_text,
+                    'source': source,
+                })
+
+    return records, failures
+
+
+def write_fmc_file(
+        pages: typing.Mapping[str, str],
+        out_dir: str,
+) -> typing.Dict[str, list]:
+    """
+    Write ``fmcs.json`` and ``fmc_failures.json`` from saved AD-2 pages.
+
+    Files use UTF-8 and one-space indentation; the directory is created if
+    needed. A section or code that cannot be paired is written to the failures
+    file, not raised, so the other output files still run.
+
+    :param pages: Mapping of AD-2 fixture filename to HTML text.
+    :param out_dir: Directory to write the files into.
+    :return: ``{'fmcs': [...], 'failures': [...]}`` as from
+        :func:`export_fmcs`.
+    """
+    records, failures = export_fmcs(pages)
+    os.makedirs(out_dir, exist_ok=True)
+    for filename, value in ((FMC_FILE, records),
+                            (FMC_FAILURES_FILE, failures)):
+        with open(os.path.join(out_dir, filename), 'w',
+                  encoding='utf-8') as handle:
+            json.dump(value, handle, ensure_ascii=False, indent=1)
+    return {'fmcs': records, 'failures': failures}
 
 
 # Fields that must agree before repeated AD 2.17 rows are collapsed to one.

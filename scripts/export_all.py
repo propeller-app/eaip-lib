@@ -29,8 +29,9 @@ import re
 import sys
 
 from eaip import fetch, vfr
-from eaip.export import (LARS_FAILURES_FILE, LARS_FILE, write_airfields_file,
-                         write_airspace_files, write_danger_vors_files,
+from eaip.export import (FMC_FAILURES_FILE, FMC_FILE, LARS_FAILURES_FILE,
+                         LARS_FILE, write_airfields_file, write_airspace_files,
+                         write_danger_vors_files, write_fmc_file,
                          write_lars_file)
 
 
@@ -247,19 +248,22 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
 
     AD 2 page and row failures are written to ``ad2_failures.json`` in the
     output directory; ENR-2.1 boundary failures are written to
-    ``enr_failures.json``. Neither stops the other output, and the latter is
-    written as an empty list when there are none. When the optional ENR-1.6
-    page is present, ``lars.json`` and ``lars_failures.json`` are written.
-    When it is absent or cannot be parsed, both are removed from the output
-    directory, ``lars_error`` records any parse reason, and the other exports
-    still run.
+    ``enr_failures.json``. Every AD 2.22 Frequency Monitoring Code is written
+    to ``fmcs.json`` and any code that cannot be paired is written to
+    ``fmc_failures.json``. None of these stops the other output, and the ENR
+    failure file is written as an empty list when there are none. When the
+    optional ENR-1.6 page is present, ``lars.json`` and
+    ``lars_failures.json`` are written. When it is absent or cannot be
+    parsed, both are removed from the output directory, ``lars_error``
+    records any parse reason, and the other exports still run.
 
     :return: ``{'airspaces': ..., 'airfields': [...], 'danger_vors': ...,
-        'ad2_failures': [...], 'enr_failures': [...], 'lars': {...} or None,
-        'lars_error': str or None, 'lars_page': str, 'pages_dir': str,
-        'ad2_pages_read': int, 'enr_sources': {...}, 'warnings': [...]}``,
-        plus the ``--date`` VFR keys (``vfr_sites``, ``vrps``, ``obstacles``
-        and their failures/dates/errors).
+        'fmcs': [...], 'fmc_failures': [...], 'ad2_failures': [...],
+        'enr_failures': [...], 'lars': {...} or None, 'lars_error': str or
+        None, 'lars_page': str, 'pages_dir': str, 'ad2_pages_read': int,
+        'enr_sources': {...}, 'warnings': [...]}``, plus the ``--date`` VFR
+        keys (``vfr_sites``, ``vrps``, ``obstacles`` and their
+        failures/dates/errors).
     :raises FileNotFoundError: If the page directory or a required ENR page is
         missing.
     """
@@ -277,6 +281,7 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     airspaces = write_airspace_files(
         documents['ENR-2.1'], str(out_dir), ad2_pages=ad2_pages)
     airfields = write_airfields_file(ad2_pages, str(out_dir))
+    fmc = write_fmc_file(ad2_pages, str(out_dir))
     danger_vors = write_danger_vors_files(
         documents['ENR-5.1'], documents['ENR-4.1'], str(out_dir))
 
@@ -308,6 +313,8 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         'airspaces': airspaces,
         'airfields': airfields,
         'danger_vors': danger_vors,
+        'fmcs': fmc['fmcs'],
+        'fmc_failures': fmc['failures'],
         'ad2_failures': failures,
         'enr_failures': enr_failures,
         'lars': lars,
@@ -360,6 +367,13 @@ def main(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     }
     for filename in OUTPUT_FILES:
         print(f'{filename}: {counts[filename]} entries')
+
+    print(f'{FMC_FILE}: {len(result["fmcs"])} entries')
+    fmc_failures = result['fmc_failures']
+    print(f'{FMC_FAILURES_FILE}: {len(fmc_failures)} failures')
+    for failure in fmc_failures:
+        print(f'  {failure["icao"] or "?"} {failure["source"]}: '
+              f'{failure["reason"]}', file=sys.stderr)
 
     lars = result['lars']
     if lars is None:
@@ -461,6 +475,7 @@ def cli(argv=None):
     failed = (
         result['ad2_failures']
         or result['enr_failures']
+        or result['fmc_failures']
         or lars_failures
         or result['lars_error']
         or result.get('vfr_error')
