@@ -29,7 +29,7 @@ and the Digital Datasets page
 |---|---|---|---|---|
 | VFR database (CSV) | `VFR-Database-Unlicensed-Military-and-Foreign-Aerosites-29-Oct-2026.csv` | 29 Oct 2026 | 96 KB | CSV, 70 columns |
 | VFR database (map) | `VFR-Database-29-Oct-2026.KML` | 29 Oct 2026 | 2.6 MB | KML 2.2 XML (despite "KMZ/KML" label) |
-| VFR obstacles | `VFR_Obstacles_2026_11_26_XLS.zip` → `.xls` + `.sha256` | 26 Nov 2026 (AIRAC) | 2.4 MB | BIFF8 XLS, 7 sheets |
+| VFR obstacles | `VFR_Obstacles_2026_11_26_XLS.zip` → `.xls` + `.sha256` | 26 Nov 2026 (AIRAC) | 2.4 MB | BIFF8 XLS, 6 sheets |
 | VRP list | `EG_VRP_DS_AREA1_FULL_20260903_CSV.zip` → csv + metadata | 03 Sep 2026 | 28 KB | CSV, 6 columns |
 | VFR update form | `VFR-Database-Unlicensed-and-Foreign-Aerosites-Form.xls` | 2019 | 141 KB | XLS template, not data |
 | Frequency reference cards | `*_AIRAC08-26_whole.pdf` etc. | AIRAC 08/12-26 | not downloaded | PDF, 6 cards |
@@ -148,8 +148,8 @@ Treat `All` as current; the last three are change logs.
 
 Columns: `Designation/Identification`, `Obstacle Type` (type + newline +
 `Single`/`Multi`), `Obstacle Position` (lat + newline + lon, `ddmmss.ss`),
-`Elevation AMSL` (`NNN FT`), `Height AGL` (`NNN FT` or `Unknown`), `Obstacle
-Lighting` (`Yes`/`No`/`Unknown`), `Revision Date` (Excel serial), `Remarks`,
+`Elevation AMSL` (`NNN FT`), `Height AGL` (`NNN FT`), `Obstacle Lighting`
+(`Yes`/`No`/`Unknown`), `Revision Date` (Excel serial), `Remarks`,
 then chart flags: `Southern`, `Northern`, `Scotland`, `Sheet 1`–`Sheet 8`,
 `London Heli`, `Orkneys Inset`, `Shetland Inset`.
 
@@ -159,10 +159,12 @@ Height AGL 66–1,221 ft (so not strictly the "100 m AGL and above" the page
 says); lighting is `Unknown` on 7,900 rows. Chart membership: Southern 2,872,
 Northern 5,132, Scotland 3,738 rows.
 
-This is a plausible chart overlay (turbine/mast symbols with height), but it is
-BIFF8 XLS: reading it needs `xlrd` (or a conversion step). That is a dependency
-decision for the human. The XML edition of the parent UK ICAO Obstacle Dataset
-Area 1 avoids XLS but is a bigger AIXM-style format.
+This is a plausible chart overlay (turbine/mast symbols with height). It is
+BIFF8 XLS, so reading it needs `xlrd` (added as a dependency in E40);
+`eaip/vfr.py` now reads the `All` sheet and `scripts/export_all.py` writes
+`obstacles.json` plus the `obstacles-meta.json` sidecar. The XML edition of the
+parent UK ICAO Obstacle Dataset Area 1 avoids XLS but is a bigger AIXM-style
+format.
 
 ## 6. VRP list — a second source worth refreshing
 
@@ -292,14 +294,14 @@ Options to decide with caa-map:
 3. Whether `HELI` sites go to `airfields.json` or a separate layer.
 4. Whether military NAV rows belong in `vors.json` or in the new file.
 
-### Phase 4 — obstacles (needs a dependency decision)
+### Phase 4 — obstacles (implemented in E40)
 
-`eaip/obstacles.py` reading `All` from the XLS, with the same DMS conversion,
-`Height AGL`/`Elevation AMSL` parsed to int feet, chart flags, and an
-`obstacles.json` with `type`, `height_ft`, `elevation_ft`, `lighting`,
-`location`. Options: (a) add `xlrd` (read-only, BIFF8 only) as a dependency;
-(b) convert once to CSV outside the project; (c) use the XML parent dataset.
-Ask before choosing; do not add a dependency silently.
+`eaip/vfr.py` reads `All` from the XLS with the same DMS conversion,
+`Height AGL`/`Elevation AMSL` parsed to int feet and the chart flags.
+`scripts/export_all.py` writes `obstacles.json` (`id`, `type`, `structure`,
+`location`, `elevation_ft`, `height_ft`, `lighting`, `revision_date`,
+`remarks`, `charts`) plus `obstacles-meta.json`. `xlrd` is the chosen
+dependency; no CSV conversion or XML parent dataset is used.
 
 ### Phase 5 — VRPs
 

@@ -1,17 +1,19 @@
-"""Fetch the NATS VFR database CSV and VRP list zip into the local cache.
+"""Fetch the NATS VFR database CSV, VRP list zip and obstacle XLS zip.
 
-The current link is discovered on the live NATS page (both filenames are
+The current link is discovered on the live NATS page (every filename is
 dated), then the file is downloaded once and validated. Requests are
-sequential with a delay, there are no retries, and HTTP 403/429 aborts.
+sequential with a delay, there are no retries, and HTTP 403/429 aborts. The
+VFR CSV and the obstacles zip share one Resources page, which is read once.
 
 Run from the repository root::
 
     PYTHONPATH=. uv run python scripts/fetch_vfr.py --dry-run
     PYTHONPATH=. uv run python scripts/fetch_vfr.py --only vfr
+    PYTHONPATH=. uv run python scripts/fetch_vfr.py --only obstacles
     PYTHONPATH=. uv run python scripts/fetch_vfr.py
 
-``--dry-run`` still reads the two small index pages, because the download
-URL is not known otherwise, but it downloads nothing and writes nothing.
+``--dry-run`` still reads the small index pages, because the download URL is
+not known otherwise, but it downloads nothing and writes nothing.
 
 Exit status: 0 all ok (or planned), 1 some failed, 2 aborted or bad
 arguments.
@@ -26,9 +28,10 @@ import eaip.vfr as vfr
 
 def _parse_args(argv):
     parser = argparse.ArgumentParser(
-        description='Fetch the VFR database CSV and VRP list zip.')
+        description='Fetch the VFR database CSV, VRP list zip and '
+                    'obstacle XLS zip.')
     parser.add_argument('--only', choices=vfr.DATASETS,
-                        help='fetch one dataset (default: both)')
+                        help='fetch one dataset (default: all)')
     parser.add_argument('--force', action='store_true',
                         help='ignore valid cache hits and re-download')
     parser.add_argument('--dry-run', action='store_true',

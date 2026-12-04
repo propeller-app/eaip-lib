@@ -1,14 +1,15 @@
-"""Discover and download the NATS VFR database CSV and the VRP list zip.
+"""Discover and download the NATS VFR database, VRP list and obstacles XLS.
 
-This module only discovers the current download link on the NATS pages and
-caches the bytes. It does not parse the datasets, the KML or the obstacle
-list.
+The module discovers the current download links on the NATS pages and caches
+the bytes; the datasets are parsed here, while the KML is not used.
 
-Both datasets are dated in their filenames, so the page is read first:
-:func:`discover_vfr_database` and :func:`discover_vrp_list` take page HTML and
-return ``{'url', 'date'}``, resolving the page's root-relative links. Exactly
-one link per page is expected; zero or several raise :class:`ValueError`, as
-does a link that is not https on the NATS host.
+Every dataset is dated in its filename, so the page is read first:
+:func:`discover_vfr_database`, :func:`discover_vrp_list` and
+:func:`discover_obstacles` take page HTML and return ``{'url', 'date'}``,
+resolving the page's root-relative links. Exactly one link per dataset is
+expected; zero or several raise :class:`ValueError`, as does a link that is not
+https on the NATS host. The VFR database CSV and the obstacles zip are linked
+from the same Resources page.
 
 Downloads follow :mod:`eaip.fetch`: one request at a time, ``delay`` seconds
 between live requests, no retries, ``.part`` + :func:`os.replace`, a
@@ -22,6 +23,8 @@ Cache layout::
     .cache/vfr-db/2026-10-29/VFR-Database-<name>-<date>.csv
     .cache/vrp/2026-09-03/EG_VRP_DS_AREA1_FULL_20260903_CSV.zip
     .cache/vrp/2026-09-03/EG_VRP_DS_AREA1_FULL_20260903.csv
+    .cache/obstacles/2026-11-26/VFR_Obstacles_2026_11_26_XLS.zip
+    .cache/obstacles/2026-11-26/VFR_Obstacles_2026_11_26.xls
 """
 
 import csv
@@ -49,7 +52,7 @@ NATS_BASE_URL = 'https://' + NATS_HOST
 
 VFR_RESOURCES_URL = (
     NATS_BASE_URL + '/cms-nats/opencms/en/Charts/vfr-charts/Resources/')
-"""VFR charts Resources page, which links the VFR database CSV."""
+"""VFR charts Resources page, which links the CSV and the obstacles zip."""
 
 VRP_DATASETS_URL = (
     NATS_BASE_URL
@@ -62,7 +65,10 @@ VFR_DATASET = 'vfr'
 VRP_DATASET = 'vrp'
 """Dataset key for the VRP list CSV zip."""
 
-DATASETS = (VFR_DATASET, VRP_DATASET)
+OBSTACLES_DATASET = 'obstacles'
+"""Dataset key for the VFR obstacle list XLS zip."""
+
+DATASETS = (VFR_DATASET, VRP_DATASET, OBSTACLES_DATASET)
 """Dataset keys, in fetch order."""
 
 DEFAULT_DELAY = 2.0
@@ -158,20 +164,56 @@ VRP_CSV_HEADER = (
 )
 """Expected VRP CSV header, as published in the NATS VRP zip."""
 
+OBSTACLE_HEADER = (
+    'Designation/Identification',
+    'Obstacle Type',
+    'Obstacle Position',
+    'Elevation AMSL',
+    'Height AGL',
+    'Obstacle Lighting',
+    'Revision Date',
+    'Remarks',
+    'Southern',
+    'Northern',
+    'Scotland',
+    'Sheet 1',
+    'Sheet 2',
+    'Sheet 3',
+    'Sheet 4',
+    'Sheet 5',
+    'Sheet 6',
+    'Sheet 7',
+    'Sheet 8',
+    'London Heli',
+    'Orkneys Inset',
+    'Shetland Inset',
+)
+"""Expected header of the obstacle workbook's ``All`` sheet."""
+
+OBSTACLE_CHARTS = OBSTACLE_HEADER[8:]
+"""Chart-flag column names, in workbook order."""
+
+OBSTACLE_SHEET = 'All'
+"""The only obstacle sheet that holds the current list."""
+
 _VFR_FILENAME = re.compile(
     r'^VFR-Database-.*-(\d{1,2})-([A-Za-z]{3})-(\d{4})\.csv$',
     re.IGNORECASE)
 _VRP_FILENAME = re.compile(
     r'^EG_VRP_DS_AREA1_FULL_(\d{8})_CSV\.zip$', re.IGNORECASE)
+_OBSTACLES_FILENAME = re.compile(
+    r'^VFR_Obstacles_(\d{4})_(\d{2})_(\d{2})_XLS\.zip$', re.IGNORECASE)
 
 _PAGE_URLS = {
     VFR_DATASET: VFR_RESOURCES_URL,
     VRP_DATASET: VRP_DATASETS_URL,
+    OBSTACLES_DATASET: VFR_RESOURCES_URL,
 }
 
 _CACHE_SUBDIRS = {
     VFR_DATASET: 'vfr-db',
     VRP_DATASET: 'vrp',
+    OBSTACLES_DATASET: 'obstacles',
 }
 
 _MONTHS = {
@@ -256,6 +298,16 @@ def _parse_vrp_date(match: 're.Match', filename: str) -> str:
         raise ValueError(f'vrp: invalid date in {filename}') from None
 
 
+def _parse_obstacles_date(match: 're.Match', filename: str) -> str:
+    year, month, day = match.group(1), match.group(2), match.group(3)
+    try:
+        return datetime.date(
+            int(year), int(month), int(day)).isoformat()
+    except ValueError:
+        raise ValueError(
+            f'obstacles: invalid date in {filename}') from None
+
+
 def _discover(dataset: str, html: typing.Union[str, bytes], page: str,
               pattern: 're.Pattern',
               parse_date: typing.Callable[['re.Match', str], str]) -> dict:
@@ -323,9 +375,28 @@ def discover_vrp_list(
     return _discover(VRP_DATASET, html, page, _VRP_FILENAME, _parse_vrp_date)
 
 
+def discover_obstacles(
+        html: typing.Union[str, bytes],
+        page: str = VFR_RESOURCES_URL) -> dict:
+    """
+    Return the current VFR obstacle XLS zip link and its date.
+
+    The link is on the same Resources page as the VFR database CSV. The date
+    comes from the filename, ``..._2026_11_26_XLS.zip``.
+
+    :param html: The Resources page HTML.
+    :param page: Base URL for resolving a relative link.
+    :return: ``{'url': str, 'date': 'YYYY-MM-DD'}``.
+    :raises ValueError: as :func:`discover_vfr_database`.
+    """
+    return _discover(OBSTACLES_DATASET, html, page, _OBSTACLES_FILENAME,
+                     _parse_obstacles_date)
+
+
 _DISCOVERERS = {
     VFR_DATASET: discover_vfr_database,
     VRP_DATASET: discover_vrp_list,
+    OBSTACLES_DATASET: discover_obstacles,
 }
 
 
@@ -555,15 +626,47 @@ def _vrp_member(content: bytes) -> typing.Tuple[str, bytes]:
     return name, data
 
 
+_OLE2_MAGIC = b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'
+"""OLE2 compound-file signature of a BIFF8 ``.xls`` workbook."""
+
+
+def _obstacles_member(content: bytes) -> typing.Tuple[str, bytes]:
+    if _looks_like_html(content):
+        raise ValueError('obstacles download is an HTML page, not a zip')
+    if not zipfile.is_zipfile(io.BytesIO(content)):
+        raise ValueError('obstacles download is not a zip archive')
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        infos = [info for info in archive.infolist()
+                 if not info.is_dir()
+                 and info.filename.lower().endswith('.xls')]
+        if len(infos) != 1:
+            raise ValueError(
+                f'obstacles zip holds {len(infos)} XLS files, '
+                f'expected exactly one')
+        info = infos[0]
+        name = info.filename
+        if ('/' in name or '\\' in name or name in ('', '.', '..')
+                or pathlib.PurePosixPath(name).is_absolute()):
+            raise ValueError(
+                f'obstacles zip member {name!r} is not a plain filename')
+        data = archive.read(info)
+
+    if not data.startswith(_OLE2_MAGIC):
+        raise ValueError(
+            'obstacles XLS member is not a BIFF8 workbook')
+    return name, data
+
+
 def validate_download(dataset: str, content: bytes) -> dict:
     """
     Validate downloaded bytes before they are cached.
 
-    :param dataset: ``vfr`` or ``vrp``.
+    :param dataset: ``vfr``, ``vrp`` or ``obstacles``.
     :param content: Response body.
-    :return: ``{}`` for the VFR CSV, ``{'member': name}`` for the VRP zip.
-    :raises ValueError: when the body is an HTML page, not a zip, or the CSV
-        header differs from the expected signature.
+    :return: ``{}`` for the VFR CSV, ``{'member': name}`` for the VRP or
+        obstacle zip.
+    :raises ValueError: when the body is an HTML page, not a zip, not a BIFF8
+        workbook, or a CSV header differs from the expected signature.
     """
     _check_dataset(dataset)
     if not isinstance(content, (bytes, bytearray)):
@@ -572,6 +675,9 @@ def validate_download(dataset: str, content: bytes) -> dict:
     if dataset == VFR_DATASET:
         _validate_vfr_csv(content)
         return {}
+    if dataset == OBSTACLES_DATASET:
+        name, _ = _obstacles_member(content)
+        return {'member': name}
     name, _ = _vrp_member(content)
     return {'member': name}
 
@@ -587,7 +693,7 @@ def _download(dataset: str, discovery: dict,
 
     _write_atomic(path, content)
     extracted = None
-    if dataset == VRP_DATASET:
+    if dataset in (VRP_DATASET, OBSTACLES_DATASET):
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
             data = archive.read(extra['member'])
         extracted_path = path.parent / extra['member']
@@ -648,9 +754,11 @@ def run(datasets: typing.Iterable[str] = DATASETS,
     and the next dataset is tried.
 
     ``dry_run`` requests the pages (a URL cannot be known without them),
-    reports the plan, and downloads or writes nothing.
+    reports the plan, and downloads or writes nothing. A page shared by
+    several datasets (the VFR CSV and the obstacles zip) is requested once per
+    run.
 
-    :param datasets: Dataset keys, default both in :data:`DATASETS` order.
+    :param datasets: Dataset keys, default all in :data:`DATASETS` order.
     :param cache_root: Cache root; defaults to :func:`default_cache_root`.
     :param opener: Callable ``opener(url, timeout=...)`` returning a response
         with ``.status`` and ``.read()``; defaults to urllib.
@@ -672,6 +780,7 @@ def run(datasets: typing.Iterable[str] = DATASETS,
         if dataset not in chosen:
             chosen.append(dataset)
     pages = dict(pages or {})
+    fetched_pages = {}
 
     client = _Client(opener, sleep, delay)
     result = {
@@ -688,7 +797,10 @@ def run(datasets: typing.Iterable[str] = DATASETS,
         try:
             html = pages.get(dataset)
             if html is None:
-                html = client.get(page_url(dataset))
+                url = page_url(dataset)
+                if url not in fetched_pages:
+                    fetched_pages[url] = client.get(url)
+                html = fetched_pages[url]
             discovery = discover(dataset, html)
         except AbortError as exc:
             # The aborting request is this dataset's failure; anything after
@@ -858,8 +970,210 @@ def _elevation(raw: str) -> typing.Optional[int]:
 
 
 def _failure(row: int, name: str, reason: str) -> dict:
-    """One row-level parse failure for the VFR or VRP export."""
+    """One row-level parse failure for the VFR, VRP or obstacle export."""
     return {'row': row, 'name': name, 'reason': reason}
+
+
+def _cell_text(value: typing.Any) -> str:
+    """A workbook cell value as printed text; integral floats lose ``.0``."""
+    if value is None:
+        return ''
+    if isinstance(value, str):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _obstacle_feet(value: typing.Any, label: str) -> int:
+    """``'NNN FT'`` as int feet; anything else is an error, never a guess."""
+    text = _cell_text(value).strip()
+    match = re.fullmatch(r'(\d+) FT', text)
+    if match is None:
+        raise ValueError(f'unparseable {label} {text!r}')
+    return int(match.group(1))
+
+
+def _excel_serial_to_date(value: typing.Any, datemode: int) -> str:
+    """
+    An Excel date serial as an ISO date, using the workbook's ``datemode``.
+
+    ``datemode`` 0 is the 1900 system (including its leap-year bug) and 1 is
+    the 1904 system.
+    """
+    if datemode not in (0, 1):
+        raise ValueError(f'unsupported Excel date mode {datemode!r}')
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f'unparseable revision date {value!r}')
+    days = int(value)
+    if days <= 0:
+        raise ValueError(f'unparseable revision date {value!r}')
+    if datemode == 1:
+        base = datetime.date(1904, 1, 1)
+    elif days < 61:
+        base = datetime.date(1899, 12, 31)
+    else:
+        base = datetime.date(1899, 12, 30)
+    return (base + datetime.timedelta(days=days)).isoformat()
+
+
+def check_obstacle_header(header: typing.Iterable[str]) -> None:
+    """
+    Require the obstacle ``All`` header to match :data:`OBSTACLE_HEADER`.
+
+    :raises ValueError: when a column count or name differs, naming the
+        column.
+    """
+    _check_header(list(header), OBSTACLE_HEADER, 'obstacle sheet "All"')
+
+
+def _obstacle_lines(value: typing.Any, label: str) -> typing.List[str]:
+    lines = [line.strip() for line in _cell_text(value).splitlines()
+             if line.strip()]
+    if len(lines) != 2:
+        raise ValueError(
+            f'{label} has {len(lines)} lines, expected 2')
+    return lines
+
+
+def parse_obstacle_row(values: typing.Sequence, datemode: int) -> dict:
+    """
+    One ``All`` row, as plain cell values, to an ``obstacles.json`` record.
+
+    ``values`` are the 22 cells in workbook order; a revision date is the raw
+    Excel serial, converted with ``datemode``. Nothing is defaulted: a missing
+    or unreadable field raises :class:`ValueError` so the caller can report
+    and skip the row.
+
+    :return: ``{'id', 'type', 'structure', 'location', 'elevation_ft',
+        'height_ft', 'lighting', 'revision_date', 'remarks', 'charts'}``.
+        Coordinates are WGS84 decimal degrees, heights/elevations feet.
+    """
+    if len(values) != len(OBSTACLE_HEADER):
+        raise ValueError(
+            f'expected {len(OBSTACLE_HEADER)} columns, found {len(values)}')
+
+    designation = _cell_text(values[0]).strip()
+    if not designation:
+        raise ValueError('blank designation')
+
+    obstacle_type, structure = _obstacle_lines(
+        values[1], 'obstacle type')
+    if structure not in ('Single', 'Multi'):
+        raise ValueError(
+            f'obstacle structure {structure!r} is not Single or Multi')
+
+    lat_text, lon_text = _obstacle_lines(values[2], 'obstacle position')
+    location = {
+        'lat': _dms(lat_text, _DMS_LAT_RE, 'latitude'),
+        'lng': _dms(lon_text, _DMS_LON_RE, 'longitude'),
+    }
+
+    elevation = _obstacle_feet(values[3], 'elevation')
+    height = _obstacle_feet(values[4], 'height')
+
+    lighting = _cell_text(values[5]).strip()
+    if lighting not in ('Yes', 'No', 'Unknown'):
+        raise ValueError(
+            f'obstacle lighting {lighting!r} is not Yes/No/Unknown')
+
+    revision_date = _excel_serial_to_date(values[6], datemode)
+
+    charts = []
+    for label, value in zip(OBSTACLE_CHARTS, values[8:]):
+        flag = _cell_text(value).strip()
+        if flag == 'Yes':
+            charts.append(label)
+        elif flag:
+            raise ValueError(
+                f'chart flag {label} is {flag!r}, expected Yes or blank')
+
+    return {
+        'id': designation,
+        'type': obstacle_type,
+        'structure': structure,
+        'location': location,
+        'elevation_ft': elevation,
+        'height_ft': height,
+        'lighting': lighting,
+        'revision_date': revision_date,
+        'remarks': _cell_text(values[7]).strip(),
+        'charts': charts,
+    }
+
+
+def parse_obstacle_rows(rows: typing.Iterable[typing.Sequence],
+                        datemode: int, first_row: int = 2
+                        ) -> typing.Tuple[typing.List[dict],
+                                          typing.List[dict]]:
+    """
+    Parse plain ``All`` rows into records, reporting and skipping bad rows.
+
+    :param rows: Row cell lists, without the header.
+    :param datemode: The workbook's Excel date mode (0 or 1).
+    :param first_row: Spreadsheet row number of the first data row.
+    :return: ``(records, failures)`` in source order; no filtering, sorting or
+        deduplication. ``failures`` entries are ``{'row', 'name', 'reason'}``.
+    """
+    records = []
+    failures = []
+    for offset, row in enumerate(rows):
+        values = list(row)
+        row_number = first_row + offset
+        if all(_cell_text(value).strip() == '' for value in values):
+            continue
+        try:
+            records.append(parse_obstacle_row(values, datemode))
+        except ValueError as error:
+            name = _cell_text(values[0]).strip() if values else ''
+            failures.append(_failure(row_number, name, str(error)))
+    return records, failures
+
+
+def read_obstacles_xls(content: bytes) -> typing.Tuple[
+        typing.List[dict], typing.List[dict]]:
+    """
+    Read the ``All`` sheet of a BIFF8 obstacle workbook.
+
+    Only ``All`` is read; the other sheets are change logs. The header is
+    checked before any row is parsed.
+
+    :param content: The ``.xls`` workbook bytes.
+    :return: ``(records, failures)`` from :func:`parse_obstacle_rows`.
+    :raises ValueError: when the workbook is unreadable, the sheet or header
+        is missing, or a required field differs.
+    """
+    if not isinstance(content, (bytes, bytearray)):
+        raise TypeError('content must be bytes')
+    try:
+        import xlrd
+    except ImportError as exc:  # pragma: no cover - declared dependency
+        raise RuntimeError(
+            'obstacles: xlrd is required to read the XLS workbook') from exc
+
+    try:
+        workbook = xlrd.open_workbook(
+            file_contents=bytes(content), on_demand=True)
+    except Exception as error:
+        raise ValueError(
+            f'obstacles: workbook is not readable: {error}') from None
+
+    try:
+        names = workbook.sheet_names()
+        if OBSTACLE_SHEET not in names:
+            raise ValueError(
+                f'obstacles: workbook has no {OBSTACLE_SHEET!r} sheet; '
+                f'found {", ".join(names)}')
+        sheet = workbook.sheet_by_name(OBSTACLE_SHEET)
+        if sheet.nrows < 1:
+            raise ValueError(f'obstacle sheet {OBSTACLE_SHEET!r} is empty')
+        header = [_cell_text(cell.value).strip() for cell in sheet.row(0)]
+        check_obstacle_header(header)
+        rows = [[cell.value for cell in sheet.row(row_number)]
+                for row_number in range(1, sheet.nrows)]
+        return parse_obstacle_rows(rows, workbook.datemode)
+    finally:
+        workbook.release_resources()
 
 
 def parse_vfr_csv(text: str, date: str) -> typing.Tuple[
@@ -1069,11 +1383,14 @@ def load_cached_dataset(
 
     Date directories are tried newest first. A directory is valid only when
     its manifest names the dataset and date and the file still matches the
-    manifest SHA-256. The VRP zip is read through its single CSV member.
+    manifest SHA-256. The VRP zip is read through its single CSV member and
+    the obstacle zip through its single XLS member.
 
-    :param dataset: ``'vfr'`` or ``'vrp'``.
+    :param dataset: ``'vfr'``, ``'vrp'`` or ``'obstacles'``.
     :param cache_root: Cache root; defaults to :func:`default_cache_root`.
-    :return: ``{'dataset', 'date', 'path', 'text', 'manifest'}``.
+    :return: ``{'dataset', 'date', 'path', 'text', 'content', 'manifest'}``.
+        ``text`` is the decoded CSV for ``vfr``/``vrp`` and ``None`` for
+        ``obstacles``; ``content`` is the extracted CSV or XLS bytes.
     :raises FileNotFoundError: when no valid cached dataset exists.
     """
     _check_dataset(dataset)
@@ -1088,12 +1405,16 @@ def load_cached_dataset(
         if entry is None:
             continue
         try:
+            content = entry['content']
             if dataset == VFR_DATASET:
-                _validate_vfr_csv(entry['content'])
-                text = entry['content'].decode('utf-8-sig')
+                _validate_vfr_csv(content)
+                text = content.decode('utf-8-sig')
+            elif dataset == VRP_DATASET:
+                _, content = _vrp_member(content)
+                text = content.decode('utf-8-sig')
             else:
-                _, data = _vrp_member(entry['content'])
-                text = data.decode('utf-8-sig')
+                _, content = _obstacles_member(content)
+                text = None
         except (UnicodeDecodeError, ValueError):
             continue
         return {
@@ -1101,6 +1422,7 @@ def load_cached_dataset(
             'date': directory.name,
             'path': str(entry['path']),
             'text': text,
+            'content': content,
             'manifest': entry['manifest'],
         }
     raise FileNotFoundError(

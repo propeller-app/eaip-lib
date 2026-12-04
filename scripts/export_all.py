@@ -34,6 +34,8 @@ FIXTURES = ROOT / 'tests' / 'fixtures'
 OUT = ROOT / 'out'
 VFR_SITES_FILE = 'vfr_sites.json'
 VRPS_FILE = 'vrps.json'
+OBSTACLES_FILE = 'obstacles.json'
+OBSTACLES_META_FILE = 'obstacles-meta.json'
 FIXTURE_FILES = {
     'ENR-2.1': 'EG-ENR-2.1.html',
     'ENR-5.1': 'EG-ENR-5.1.html',
@@ -139,12 +141,27 @@ def _read_ad2_pages(pages_dir):
     return pages, failures
 
 
+def _obstacles_meta(data, row_count):
+    """The ``obstacles-meta.json`` sidecar for a loaded obstacle cache."""
+    manifest = data['manifest']
+    return {
+        'source_url': manifest.get('url'),
+        'effective_date': data['date'],
+        'sha256': manifest.get('sha256'),
+        'row_count': row_count,
+        'generated_at': datetime.datetime.now(
+            datetime.timezone.utc).isoformat(timespec='seconds'),
+    }
+
+
 def _write_vfr_outputs(out_dir, cache_root):
     """
-    Write ``vfr_sites.json`` and ``vrps.json`` from the newest valid caches.
+    Write the VFR, VRP and obstacle files from the newest valid caches.
 
     Each dataset is independent: a missing or invalid cache is recorded in its
-    ``*_error`` and does not stop the other file or the eAIP exports.
+    ``*_error`` and does not stop the other files or the eAIP exports.
+    ``obstacles.json`` is a plain array; the fetch metadata goes beside it in
+    ``obstacles-meta.json``.
     """
     result = {
         'vfr_sites': [],
@@ -155,6 +172,10 @@ def _write_vfr_outputs(out_dir, cache_root):
         'vrp_failures': [],
         'vrp_date': None,
         'vrp_error': None,
+        'obstacles': [],
+        'obstacle_failures': [],
+        'obstacles_date': None,
+        'obstacles_error': None,
     }
 
     try:
@@ -185,6 +206,25 @@ def _write_vfr_outputs(out_dir, cache_root):
     except (OSError, ValueError) as error:
         result['vrp_error'] = str(error)
 
+    try:
+        data = vfr.load_cached_dataset(vfr.OBSTACLES_DATASET, cache_root)
+        obstacles, failures = vfr.read_obstacles_xls(data['content'])
+        with open(pathlib.Path(out_dir) / OBSTACLES_FILE, 'w',
+                  encoding='utf-8') as handle:
+            json.dump(obstacles, handle, ensure_ascii=False, indent=1)
+        meta = _obstacles_meta(data, len(obstacles))
+        with open(pathlib.Path(out_dir) / OBSTACLES_META_FILE, 'w',
+                  encoding='utf-8') as handle:
+            json.dump(meta, handle, indent=2, sort_keys=True)
+            handle.write('\n')
+        result.update({
+            'obstacles': obstacles,
+            'obstacle_failures': failures,
+            'obstacles_date': data['date'],
+        })
+    except (OSError, ValueError) as error:
+        result['obstacles_error'] = str(error)
+
     return result
 
 
@@ -200,7 +240,9 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
 
     :return: ``{'airspaces': ..., 'airfields': [...], 'danger_vors': ...,
         'ad2_failures': [...], 'enr_failures': [...], 'pages_dir': str,
-        'ad2_pages_read': int, 'enr_sources': {...}, 'warnings': [...]}``.
+        'ad2_pages_read': int, 'enr_sources': {...}, 'warnings': [...]}``,
+        plus the ``--date`` VFR keys (``vfr_sites``, ``vrps``, ``obstacles``
+        and their failures/dates/errors).
     :raises FileNotFoundError: If the page directory or a required ENR page is
         missing.
     """
@@ -248,6 +290,15 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     return result
 
 
+def _print_dataset_failures(name, failures):
+    """Print a dataset's failure count and one ENR-style line per failure."""
+    print(f'{name} failures: {len(failures)}')
+    for failure in failures:
+        row_id = failure['row'] if failure['row'] is not None else '-'
+        print(f'  skipped {failure["name"]} (row {row_id}): '
+              f'{failure["reason"]}', file=sys.stderr)
+
+
 def main(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
          cache_root=None):
     """
@@ -284,11 +335,20 @@ def main(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         else:
             print(f'{VFR_SITES_FILE}: {len(result["vfr_sites"])} entries '
                   f'(dataset date {result["vfr_date"]})')
+            _print_dataset_failures('vfr', result['vfr_failures'])
         if result['vrp_error'] is not None:
             print(f'warning: vrp: {result["vrp_error"]}', file=sys.stderr)
         else:
             print(f'{VRPS_FILE}: {len(result["vrps"])} entries '
                   f'(dataset date {result["vrp_date"]})')
+            _print_dataset_failures('vrp', result['vrp_failures'])
+        if result['obstacles_error'] is not None:
+            print(f'warning: obstacles: {result["obstacles_error"]}',
+                  file=sys.stderr)
+        else:
+            print(f'{OBSTACLES_FILE}: {len(result["obstacles"])} entries '
+                  f'(dataset date {result["obstacles_date"]})')
+            _print_dataset_failures('obstacle', result['obstacle_failures'])
 
     failures = result['ad2_failures']
     print(f'{AD2_FAILURES_FILE}: {len(failures)} failures')
@@ -350,8 +410,10 @@ def cli(argv=None):
         or result['enr_failures']
         or result.get('vfr_error')
         or result.get('vrp_error')
+        or result.get('obstacles_error')
         or result.get('vfr_failures')
         or result.get('vrp_failures')
+        or result.get('obstacle_failures')
     )
     return 1 if failed else 0
 

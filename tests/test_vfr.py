@@ -15,6 +15,7 @@ import os
 import pathlib
 import tempfile
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.parse
 import zipfile
@@ -39,11 +40,20 @@ VRP_ZIP_URL = ('https://nats-uk.ead-it.com/cms-nats/export/sites/default/'
                'en/Publications/digital-datasets/VRP/'
                'EG_VRP_DS_AREA1_FULL_20260903_CSV.zip')
 VRP_MEMBER = 'EG_VRP_DS_AREA1_FULL_20260903.csv'
+OBSTACLES_ZIP_URL = VFR_PAGE + 'VFR_Obstacles_2026_11_26_XLS.zip'
+OBSTACLES_MEMBER = 'VFR_Obstacles_2026_11_26.xls'
+# Invented bytes, not a workbook: the BIFF8/OLE2 magic plus filler.
+OBSTACLES_XLS = b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1invented obstacle sheet'
 
 VRP_CSV = (b'VRP name,Latitude,Longitude,Associated Aerodrome,ICAO Code,'
            b'Valid From\n'
            b'ALPHA JUNCTION,510000N,0010000W,ALPHA FARM,EGZZ,01/10/2025\n'
            b'BRAVO BRIDGE,520000N,0020000W,BRAVO STRIP,,01/10/2025\n')
+
+OBSTACLE_CHARTS = (
+    'Southern', 'Northern', 'Scotland', 'Sheet 1', 'Sheet 2', 'Sheet 3',
+    'Sheet 4', 'Sheet 5', 'Sheet 6', 'Sheet 7', 'Sheet 8', 'London Heli',
+    'Orkneys Inset', 'Shetland Inset')
 
 
 def fixture_bytes(name):
@@ -79,15 +89,40 @@ def vrp_zip_bytes(members=None):
     return make_zip(members)
 
 
+def obstacles_zip_bytes(members=None):
+    if members is None:
+        members = [(OBSTACLES_MEMBER, OBSTACLES_XLS)]
+    return make_zip(members)
+
+
 def page_opener(extra=None):
     responses = {
         VFR_PAGE: (200, fixture_bytes('vfr_resources.html')),
         VRP_PAGE: (200, fixture_bytes('vfr_datasets.html')),
         VFR_CSV_URL: (200, fixture_bytes('vfr_db_sample.csv')),
         VRP_ZIP_URL: (200, vrp_zip_bytes()),
+        OBSTACLES_ZIP_URL: (200, obstacles_zip_bytes()),
     }
     responses.update(extra or {})
     return FakeOpener(responses)
+
+
+def obstacle_row(**overrides):
+    """One invented ``All`` row, as xlrd would hand it over."""
+    values = [
+        'UK0000A000F',
+        'WIND TURBINE\nSingle',
+        '510359.72N\n0033709.54W',
+        '977 FT',
+        '351 FT',
+        'Unknown',
+        45198.0,
+        'INVENTED REMARK',
+        'Yes', '', '', '', '', '', '', '', '', '', 'Yes', '', '', '',
+    ]
+    for index, value in overrides.items():
+        values[int(index)] = value
+    return values
 
 
 class FakeResponse:
@@ -167,6 +202,31 @@ class TestDiscovery(unittest.TestCase):
         self.assertTrue(result['url'].endswith('_CSV.zip'))
         self.assertNotIn('XLSX', result['url'])
         self.assertNotIn('OBS', result['url'])
+
+    def test_obstacle_page_gives_the_one_zip_and_its_filename_date(self):
+        html = ('<html><body><a href="/x/VFR_Obstacles_2026_11_26_XLS.zip">'
+                'XLS</a></body></html>')
+        result = vfr.discover_obstacles(html)
+        self.assertEqual(
+            result['url'],
+            'https://nats-uk.ead-it.com/x/VFR_Obstacles_2026_11_26_XLS.zip')
+        self.assertEqual(result['date'], '2026-11-26')
+
+    def test_obstacle_discovery_ignores_the_csv_and_the_kml(self):
+        html = ('<html><body>'
+                '<a href="/x/VFR-Database-Test-01-Feb-2027.csv">CSV</a>'
+                '<a href="/x/VFR-Database-01-Feb-2027.KML">KML</a>'
+                '<a href="/x/VFR_Obstacles_2026_11_26_XLS.zip">XLS</a>'
+                '</body></html>')
+        result = vfr.discover_obstacles(html)
+        self.assertTrue(result['url'].endswith('_XLS.zip'))
+        self.assertEqual(result['date'], '2026-11-26')
+
+    def test_an_obstacle_filename_without_a_date_raises(self):
+        html = ('<html><body><a href="/x/VFR_Obstacles_XLS.zip">XLS</a>'
+                '</body></html>')
+        with self.assertRaises(ValueError):
+            vfr.discover_obstacles(html)
 
     def test_relative_urls_resolve_against_the_page_url(self):
         html = ('<html><body><a href="/x/VFR-Database-Test-01-Feb-2027.csv">'
@@ -307,6 +367,131 @@ class TestValidation(unittest.TestCase):
                     vfr.validate_download(
                         'vrp', vrp_zip_bytes([(name, VRP_CSV)]))
 
+    def test_a_valid_obstacle_zip_returns_its_single_xls_member(self):
+        result = vfr.validate_download('obstacles', obstacles_zip_bytes())
+        self.assertEqual(result, {'member': OBSTACLES_MEMBER})
+
+    def test_html_body_is_rejected_as_the_obstacle_zip(self):
+        body = b'<!DOCTYPE html><html><body>403</body></html>'
+        with self.assertRaises(ValueError) as caught:
+            vfr.validate_download('obstacles', body)
+        self.assertIn('HTML', str(caught.exception))
+
+    def test_a_non_zip_body_is_rejected_as_obstacles(self):
+        with self.assertRaises(ValueError):
+            vfr.validate_download('obstacles', b'PK not really a zip')
+
+    def test_an_obstacle_zip_without_an_xls_is_rejected(self):
+        body = obstacles_zip_bytes([('readme.txt', b'nothing here\n')])
+        with self.assertRaises(ValueError):
+            vfr.validate_download('obstacles', body)
+
+    def test_an_obstacle_zip_with_two_xls_files_is_rejected(self):
+        body = obstacles_zip_bytes([
+            (OBSTACLES_MEMBER, OBSTACLES_XLS),
+            ('VFR_Obstacles_2026_12_10.xls', OBSTACLES_XLS),
+        ])
+        with self.assertRaises(ValueError):
+            vfr.validate_download('obstacles', body)
+
+    def test_an_obstacle_member_that_is_not_a_workbook_is_rejected(self):
+        body = obstacles_zip_bytes([(OBSTACLES_MEMBER, b'not an xls')])
+        with self.assertRaises(ValueError) as caught:
+            vfr.validate_download('obstacles', body)
+        self.assertIn('XLS', str(caught.exception))
+
+    def test_obstacle_zip_members_that_escape_the_cache_are_rejected(self):
+        for name in ('../evil.xls', 'nested/evil.xls', '/tmp/evil.xls',
+                     '..\\evil.xls'):
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    vfr.validate_download(
+                        'obstacles',
+                        obstacles_zip_bytes([(name, OBSTACLES_XLS)]))
+
+
+class TestObstacleExport(unittest.TestCase):
+    def test_the_obstacle_header_is_twenty_two_columns(self):
+        self.assertEqual(len(vfr.OBSTACLE_HEADER), 22)
+        self.assertEqual(vfr.OBSTACLE_HEADER[0], 'Designation/Identification')
+        self.assertEqual(vfr.OBSTACLE_HEADER[-1], 'Shetland Inset')
+
+    def test_the_header_must_match_exactly(self):
+        vfr.check_obstacle_header(list(vfr.OBSTACLE_HEADER))
+        changed = list(vfr.OBSTACLE_HEADER)
+        changed[4] = 'Height'
+        with self.assertRaises(ValueError) as caught:
+            vfr.check_obstacle_header(changed)
+        self.assertIn('column 5', str(caught.exception))
+
+    def test_a_row_becomes_the_documented_record(self):
+        record = vfr.parse_obstacle_row(obstacle_row(), 0)
+        self.assertEqual(record['id'], 'UK0000A000F')
+        self.assertEqual(record['type'], 'WIND TURBINE')
+        self.assertEqual(record['structure'], 'Single')
+        self.assertAlmostEqual(record['location']['lat'], 51.06658888888889)
+        self.assertAlmostEqual(record['location']['lng'], -3.6193166666666667)
+        self.assertEqual(record['elevation_ft'], 977)
+        self.assertEqual(record['height_ft'], 351)
+        self.assertEqual(record['lighting'], 'Unknown')
+        self.assertEqual(record['revision_date'], '2023-09-29')
+        self.assertEqual(record['remarks'], 'INVENTED REMARK')
+        self.assertEqual(record['charts'], ['Southern', 'Sheet 8'])
+
+    def test_blank_remarks_become_an_empty_string(self):
+        record = vfr.parse_obstacle_row(obstacle_row(**{'7': ''}), 0)
+        self.assertEqual(record['remarks'], '')
+
+    def test_numeric_remarks_are_stringified_without_a_decimal(self):
+        record = vfr.parse_obstacle_row(obstacle_row(**{'7': 13.0}), 0)
+        self.assertEqual(record['remarks'], '13')
+
+    def test_the_1904_date_mode_moves_the_date(self):
+        record = vfr.parse_obstacle_row(obstacle_row(), 1)
+        self.assertEqual(record['revision_date'], '2027-09-30')
+
+    def test_negative_ground_rows_are_kept(self):
+        record = vfr.parse_obstacle_row(
+            obstacle_row(**{'3': '403 FT', '4': '407 FT'}), 0)
+        self.assertEqual(record['elevation_ft'], 403)
+        self.assertEqual(record['height_ft'], 407)
+
+    def test_charts_keep_sheet_order_and_ignore_blanks(self):
+        record = vfr.parse_obstacle_row(obstacle_row(**{
+            '8': '', '9': 'Yes', '18': 'Yes', '21': 'Yes'}), 0)
+        self.assertEqual(record['charts'], ['Northern', 'Sheet 8',
+                                           'Shetland Inset'])
+
+    def test_malformed_rows_are_reported_and_skipped(self):
+        cases = {
+            'wrong column count': obstacle_row()[:-1],
+            'blank designation': obstacle_row(**{'0': ''}),
+            'one-line type': obstacle_row(**{'1': 'WIND TURBINE'}),
+            'bad position': obstacle_row(**{'2': '510359.72N'}),
+            'bad elevation': obstacle_row(**{'3': '977'}),
+            'bad height': obstacle_row(**{'4': 'Unknown FT'}),
+            'bad lighting': obstacle_row(**{'5': 'Maybe'}),
+            'bad date': obstacle_row(**{'6': 'yesterday'}),
+            'bad chart flag': obstacle_row(**{'8': 'yes'}),
+        }
+        for label, values in cases.items():
+            with self.subTest(label=label):
+                with self.assertRaises(ValueError):
+                    vfr.parse_obstacle_row(values, 0)
+
+    def test_parse_rows_skips_blanks_and_records_failures(self):
+        rows = [obstacle_row(), [''] * 22, obstacle_row(**{'3': 'oops'})]
+        records, failures = vfr.parse_obstacle_rows(rows, 0)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures[0]['row'], 4)
+        self.assertIn('elevation', failures[0]['reason'])
+
+    def test_a_non_workbook_body_fails_clearly(self):
+        with self.assertRaises(ValueError) as caught:
+            vfr.read_obstacles_xls(b'not an xls')
+        self.assertIn('obstacles', str(caught.exception))
+
 
 class TestRun(TemporaryCache):
     def run_vfr(self, datasets=vfr.DATASETS, opener=None, sleep=None,
@@ -318,15 +503,16 @@ class TestRun(TemporaryCache):
                          pages=pages, **kwargs)
         return result, opener, sleep
 
-    def test_downloads_both_datasets_one_request_at_a_time(self):
+    def test_downloads_every_dataset_one_request_at_a_time(self):
         result, opener, sleep = self.run_vfr()
         self.assertEqual(opener.calls,
-                         [VFR_PAGE, VFR_CSV_URL, VRP_PAGE, VRP_ZIP_URL])
-        self.assertEqual(sleep.calls, [2.0, 2.0, 2.0])
+                         [VFR_PAGE, VFR_CSV_URL, VRP_PAGE, VRP_ZIP_URL,
+                          OBSTACLES_ZIP_URL])
+        self.assertEqual(sleep.calls, [2.0, 2.0, 2.0, 2.0])
         self.assertFalse(result['aborted'])
         self.assertEqual(result['failed'], [])
         self.assertEqual([entry['dataset'] for entry in result['fetched']],
-                         ['vfr', 'vrp'])
+                         ['vfr', 'vrp', 'obstacles'])
 
         vfr_path = self.root / 'vfr-db' / '2026-10-29' / pathlib.Path(
             VFR_CSV_URL).name
@@ -337,6 +523,28 @@ class TestRun(TemporaryCache):
         self.assertEqual((vrp_dir / 'EG_VRP_DS_AREA1_FULL_20260903_CSV.zip')
                          .read_bytes(), vrp_zip_bytes())
         self.assertEqual((vrp_dir / VRP_MEMBER).read_bytes(), VRP_CSV)
+
+        obstacles_dir = self.root / 'obstacles' / '2026-11-26'
+        zip_path = obstacles_dir / pathlib.Path(OBSTACLES_ZIP_URL).name
+        self.assertTrue(zipfile.is_zipfile(zip_path))
+        with zipfile.ZipFile(zip_path) as archive:
+            self.assertEqual(archive.read(OBSTACLES_MEMBER), OBSTACLES_XLS)
+        self.assertEqual((obstacles_dir / OBSTACLES_MEMBER).read_bytes(),
+                         OBSTACLES_XLS)
+
+    def test_the_obstacle_manifest_records_its_own_dataset(self):
+        self.run_vfr(datasets=('obstacles',))
+        manifest_path = (self.root / 'obstacles' / '2026-11-26' /
+                         'manifest.json')
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        body = (manifest_path.parent / pathlib.Path(OBSTACLES_ZIP_URL).name
+                ).read_bytes()
+        self.assertEqual(manifest['dataset'], 'obstacles')
+        self.assertEqual(manifest['url'], OBSTACLES_ZIP_URL)
+        self.assertEqual(manifest['sha256'], hashlib.sha256(body).hexdigest())
+        self.assertEqual(manifest['extracted'],
+                         str(self.root / 'obstacles' / '2026-11-26' /
+                             OBSTACLES_MEMBER))
 
     def test_the_manifest_records_url_size_hash_and_fetch_time(self):
         result, _, _ = self.run_vfr(datasets=('vfr',))
@@ -362,7 +570,7 @@ class TestRun(TemporaryCache):
         self.assertEqual(sleep.calls, [2.0])
         self.assertEqual(result['fetched'], [])
         self.assertEqual([entry['dataset'] for entry in result['cached']],
-                         ['vfr', 'vrp'])
+                         ['vfr', 'vrp', 'obstacles'])
 
     def test_a_cache_file_with_a_different_hash_is_refetched(self):
         self.run_vfr()
@@ -376,14 +584,15 @@ class TestRun(TemporaryCache):
                          ['vfr'])
         self.assertNotIn('vfr', [entry['dataset'] for entry in result['cached']])
 
-    def test_force_refetches_both_datasets(self):
+    def test_force_refetches_every_dataset(self):
         self.run_vfr()
         opener = page_opener()
         result, opener, _ = self.run_vfr(opener=opener, sleep=FakeSleep(),
                                          force=True)
         self.assertEqual(opener.calls,
-                         [VFR_PAGE, VFR_CSV_URL, VRP_PAGE, VRP_ZIP_URL])
-        self.assertEqual(len(result['fetched']), 2)
+                         [VFR_PAGE, VFR_CSV_URL, VRP_PAGE, VRP_ZIP_URL,
+                          OBSTACLES_ZIP_URL])
+        self.assertEqual(len(result['fetched']), 3)
         self.assertEqual(result['cached'], [])
 
     def test_a_403_on_a_download_aborts_and_skips_the_rest(self):
@@ -393,9 +602,10 @@ class TestRun(TemporaryCache):
         self.assertEqual(result['abort_reason'], 'http_403')
         self.assertEqual(opener.calls, [VFR_PAGE, VFR_CSV_URL])
         self.assertEqual(result['failed'][0]['status'], 403)
-        self.assertEqual(result['not_attempted'], ['vrp'])
+        self.assertEqual(result['not_attempted'], ['vrp', 'obstacles'])
         self.assertFalse((self.root / 'vfr-db').exists())
         self.assertFalse((self.root / 'vrp').exists())
+        self.assertFalse((self.root / 'obstacles').exists())
 
     def test_a_429_on_an_index_page_aborts_before_any_download(self):
         opener = page_opener({VRP_PAGE: (429, b'')})
@@ -405,19 +615,20 @@ class TestRun(TemporaryCache):
         self.assertEqual(opener.calls, [VFR_PAGE, VFR_CSV_URL, VRP_PAGE])
         self.assertEqual([entry['dataset'] for entry in result['failed']],
                          ['vrp'])
-        self.assertEqual(result['not_attempted'], [])
+        self.assertEqual(result['not_attempted'], ['obstacles'])
 
     def test_a_server_error_is_not_retried_and_does_not_abort(self):
         opener = page_opener({VFR_CSV_URL: (500, b'')})
         result, opener, _ = self.run_vfr(opener=opener, sleep=FakeSleep())
         self.assertEqual(opener.calls,
-                         [VFR_PAGE, VFR_CSV_URL, VRP_PAGE, VRP_ZIP_URL])
+                         [VFR_PAGE, VFR_CSV_URL, VRP_PAGE, VRP_ZIP_URL,
+                          OBSTACLES_ZIP_URL])
         self.assertFalse(result['aborted'])
         self.assertEqual([entry['dataset'] for entry in result['failed']],
                          ['vfr'])
         self.assertEqual(result['failed'][0]['status'], 500)
         self.assertEqual([entry['dataset'] for entry in result['fetched']],
-                         ['vrp'])
+                         ['vrp', 'obstacles'])
 
     def test_failed_validation_keeps_the_previous_good_cache(self):
         self.run_vfr()
@@ -454,6 +665,8 @@ class TestRun(TemporaryCache):
         self.assertEqual(planned['vfr']['url'], VFR_CSV_URL)
         self.assertEqual(planned['vfr']['date'], '2026-10-29')
         self.assertEqual(planned['vrp']['date'], '2026-09-03')
+        self.assertEqual(planned['obstacles']['url'], OBSTACLES_ZIP_URL)
+        self.assertEqual(planned['obstacles']['date'], '2026-11-26')
         self.assertFalse(planned['vfr']['cached'])
 
     def test_dry_run_reports_what_is_already_cached(self):
@@ -779,10 +992,10 @@ class TestCachedDatasets(TemporaryCache):
         }), encoding='utf-8')
         return directory
 
-    def write_vrp_cache(self, date='2026-09-03'):
+    def write_vrp_cache(self, date='2026-09-03', body=None):
         directory = self.root / 'vrp' / date
         directory.mkdir(parents=True)
-        body = vrp_zip_bytes()
+        body = vrp_zip_bytes() if body is None else body
         name = 'EG_VRP_DS_AREA1_FULL_20260903_CSV.zip'
         (directory / name).write_bytes(body)
         (directory / 'manifest.json').write_text(json.dumps({
@@ -794,15 +1007,35 @@ class TestCachedDatasets(TemporaryCache):
         }), encoding='utf-8')
         return directory
 
+    def write_obstacles_cache(self, date='2026-11-26'):
+        directory = self.root / 'obstacles' / date
+        directory.mkdir(parents=True)
+        body = obstacles_zip_bytes()
+        name = f'VFR_Obstacles_{date.replace("-", "_")}_XLS.zip'
+        (directory / name).write_bytes(body)
+        (directory / 'manifest.json').write_text(json.dumps({
+            'dataset': 'obstacles',
+            'date': date,
+            'url': VFR_PAGE + name,
+            'file': name,
+            'sha256': hashlib.sha256(body).hexdigest(),
+        }), encoding='utf-8')
+        return directory
+
     def test_loads_the_cached_csv_and_extracts_the_vrp_member(self):
         self.write_vfr_cache()
         self.write_vrp_cache()
+        self.write_obstacles_cache()
         vfr_data = vfr.load_cached_dataset('vfr', self.root)
         self.assertEqual(vfr_data['date'], '2026-10-29')
         self.assertEqual(vfr_data['text'], fixture_text('vfr_db_sample.csv'))
         vrp_data = vfr.load_cached_dataset('vrp', self.root)
         self.assertEqual(vrp_data['date'], '2026-09-03')
         self.assertEqual(vrp_data['text'], VRP_CSV.decode())
+        obstacles_data = vfr.load_cached_dataset('obstacles', self.root)
+        self.assertEqual(obstacles_data['date'], '2026-11-26')
+        self.assertIsNone(obstacles_data['text'])
+        self.assertEqual(obstacles_data['content'], OBSTACLES_XLS)
 
     def test_the_newest_cache_with_a_matching_hash_wins(self):
         self.write_vfr_cache('2026-10-29')
@@ -829,28 +1062,52 @@ class TestExportAllWithVfr(TemporaryCache):
     def add_caches(self):
         TestCachedDatasets.write_vfr_cache(self)
         TestCachedDatasets.write_vrp_cache(self)
+        TestCachedDatasets.write_obstacles_cache(self)
 
-    def test_date_export_adds_both_files_and_prints_the_dates_used(self):
+    def test_date_export_adds_every_vfr_file_and_prints_the_dates_used(self):
         self.make_pages()
         self.add_caches()
         out = self.root / 'out'
+        record = vfr.parse_obstacle_row(obstacle_row(), 0)
         output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            result = run_export_all(out_dir=out, date='2026-11-26',
-                                    cache_root=self.root)
-            export_all_main(out_dir=out, date='2026-11-26',
-                            cache_root=self.root)
+        with unittest.mock.patch.object(
+                vfr, 'read_obstacles_xls', return_value=([record], [])):
+            with contextlib.redirect_stdout(output):
+                result = run_export_all(out_dir=out, date='2026-11-26',
+                                        cache_root=self.root)
+                export_all_main(out_dir=out, date='2026-11-26',
+                                cache_root=self.root)
         self.assertEqual(result['vfr_date'], '2026-10-29')
         self.assertEqual(result['vrp_date'], '2026-09-03')
+        self.assertEqual(result['obstacles_date'], '2026-11-26')
         self.assertEqual(len(result['vfr_sites']), 5)
         self.assertEqual(len(result['vrps']), 2)
+        self.assertEqual(len(result['obstacles']), 1)
         self.assertEqual(result['vfr_failures'], [])
         self.assertEqual(result['vrp_failures'], [])
-        for filename in ('vfr_sites.json', 'vrps.json'):
+        self.assertEqual(result['obstacle_failures'], [])
+        for filename in ('vfr_sites.json', 'vrps.json', 'obstacles.json',
+                         'obstacles-meta.json'):
             self.assertTrue((out / filename).is_file(), filename)
+        self.assertEqual(
+            json.loads((out / 'obstacles.json').read_text(encoding='utf-8')),
+            [record])
+        meta = json.loads(
+            (out / 'obstacles-meta.json').read_text(encoding='utf-8'))
+        self.assertEqual(meta['effective_date'], '2026-11-26')
+        self.assertEqual(meta['row_count'], 1)
+        self.assertEqual(meta['source_url'],
+                         VFR_PAGE + 'VFR_Obstacles_2026_11_26_XLS.zip')
+        cached_zip = (self.root / 'obstacles' / '2026-11-26' /
+                      pathlib.Path(OBSTACLES_ZIP_URL).name)
+        self.assertEqual(meta['sha256'],
+                         hashlib.sha256(cached_zip.read_bytes()).hexdigest())
+        self.assertIsNotNone(
+            datetime.datetime.fromisoformat(meta['generated_at']).tzinfo)
         text = output.getvalue()
         self.assertIn('2026-10-29', text)
         self.assertIn('2026-09-03', text)
+        self.assertIn('2026-11-26', text)
 
     def test_missing_cache_is_reported_but_other_exports_still_run(self):
         self.make_pages()
@@ -859,9 +1116,13 @@ class TestExportAllWithVfr(TemporaryCache):
                                 cache_root=self.root)
         self.assertIsNotNone(result['vfr_error'])
         self.assertIsNotNone(result['vrp_error'])
+        self.assertIsNotNone(result['obstacles_error'])
         self.assertIsNone(result['vfr_date'])
+        self.assertIsNone(result['obstacles_date'])
         self.assertFalse((out / 'vfr_sites.json').exists())
         self.assertFalse((out / 'vrps.json').exists())
+        self.assertFalse((out / 'obstacles.json').exists())
+        self.assertFalse((out / 'obstacles-meta.json').exists())
         self.assertTrue((out / 'ctas.json').is_file())
 
     def test_a_missing_cache_makes_the_cli_exit_one(self):
@@ -873,6 +1134,74 @@ class TestExportAllWithVfr(TemporaryCache):
                 '--date', '2026-11-26', '--cache-root', str(self.root),
                 '--out-dir', str(out)])
         self.assertEqual(code, 1)
+
+    def test_each_dataset_failure_is_counted_and_printed(self):
+        self.make_pages()
+        TestCachedDatasets.write_vfr_cache(
+            self, body=fixture_bytes('vfr_db_sample.csv') + b'BROKEN SITE\n')
+        TestCachedDatasets.write_vrp_cache(self, body=vrp_zip_bytes([
+            (VRP_MEMBER, VRP_CSV + b'BROKEN VRP\n')]))
+        TestCachedDatasets.write_obstacles_cache(self)
+        obstacle_failure = {
+            'row': 2,
+            'name': 'INVENTED MAST',
+            'reason': 'height is not a number',
+        }
+        output = io.StringIO()
+        error = io.StringIO()
+        with unittest.mock.patch.object(
+                vfr, 'read_obstacles_xls',
+                return_value=([], [obstacle_failure])):
+            with contextlib.redirect_stdout(output), \
+                    contextlib.redirect_stderr(error):
+                export_all_main(out_dir=self.root / 'out', date='2026-11-26',
+                                cache_root=self.root)
+        text = output.getvalue()
+        details = error.getvalue()
+        self.assertIn('vfr failures: 1', text)
+        self.assertIn('vrp failures: 1', text)
+        self.assertIn('obstacle failures: 1', text)
+        self.assertIn(
+            'skipped BROKEN SITE (row 7): expected 70 columns, found 1',
+            details)
+        self.assertIn(
+            'skipped BROKEN VRP (row 4): expected 6 columns, found 1',
+            details)
+        self.assertIn(
+            'skipped INVENTED MAST (row 2): height is not a number',
+            details)
+
+    def test_no_dataset_failures_prints_zero_for_each(self):
+        self.make_pages()
+        self.add_caches()
+        output = io.StringIO()
+        error = io.StringIO()
+        with unittest.mock.patch.object(
+                vfr, 'read_obstacles_xls', return_value=([], [])):
+            with contextlib.redirect_stdout(output), \
+                    contextlib.redirect_stderr(error):
+                export_all_main(out_dir=self.root / 'out',
+                                date='2026-11-26', cache_root=self.root)
+        text = output.getvalue()
+        self.assertIn('vfr failures: 0', text)
+        self.assertIn('vrp failures: 0', text)
+        self.assertIn('obstacle failures: 0', text)
+        for name in ('BROKEN', 'INVENTED'):
+            self.assertNotIn(name, error.getvalue())
+
+    def test_a_missing_cache_prints_no_failure_count(self):
+        self.make_pages()
+        output = io.StringIO()
+        error = io.StringIO()
+        with contextlib.redirect_stdout(output), \
+                contextlib.redirect_stderr(error):
+            export_all_main(out_dir=self.root / 'out', date='2026-11-26',
+                            cache_root=self.root)
+        text = output.getvalue()
+        self.assertNotIn('vfr failures', text)
+        self.assertNotIn('vrp failures', text)
+        self.assertNotIn('obstacle failures', text)
+        self.assertIn('warning: vfr:', error.getvalue())
 
 
 class TestCli(TemporaryCache):
@@ -906,6 +1235,13 @@ class TestCli(TemporaryCache):
         self.assertIn('vfr: fetched', output)
         self.assertNotIn('vrp:', output)
 
+    def test_only_obstacles_requests_only_the_obstacle_zip(self):
+        status, output, opener = self.run_cli(['--only', 'obstacles'])
+        self.assertEqual(status, 0)
+        self.assertEqual(opener.calls, [VFR_PAGE, OBSTACLES_ZIP_URL])
+        self.assertIn('obstacles: fetched', output)
+        self.assertNotIn('vfr:', output)
+
     def test_a_403_gives_exit_two(self):
         opener = page_opener({VFR_CSV_URL: (403, b'')})
         status, output, _ = self.run_cli([], opener=opener)
@@ -933,7 +1269,7 @@ class TestCli(TemporaryCache):
     def test_an_unknown_only_value_is_a_bad_argument(self):
         with contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit) as caught:
-                self.cli.main(['--only', 'obstacles'])
+                self.cli.main(['--only', 'kml'])
         self.assertEqual(caught.exception.code, 2)
 
 
