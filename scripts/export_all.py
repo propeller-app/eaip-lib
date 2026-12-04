@@ -15,7 +15,11 @@ With neither ``--date`` nor ``--pages-dir`` the page directory is
 ``tests/fixtures``, exactly as before. ``--date`` reads
 ``.cache/eaip-lib/<date>``; ``--pages-dir`` reads an explicit directory.
 When either option is given, every page must come from that directory; a
-missing required ENR page is an error and nothing is written.
+missing required ENR page is an error and nothing is written. The ENR-1.6
+page is optional: when it is absent the other exports still run and
+``lars.json`` is not written. When it cannot be parsed, ``lars.json`` is not
+written, the reason is reported and the exit code is 1, but the other exports
+still run; stale LARS files are removed in both cases.
 """
 import argparse
 import datetime
@@ -25,8 +29,9 @@ import re
 import sys
 
 from eaip import fetch, vfr
-from eaip.export import (write_airfields_file, write_airspace_files,
-                         write_danger_vors_files)
+from eaip.export import (LARS_FAILURES_FILE, LARS_FILE, write_airfields_file,
+                         write_airspace_files, write_danger_vors_files,
+                         write_lars_file)
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -55,6 +60,7 @@ OUTPUT_FILES = (
 )
 AD2_FAILURES_FILE = 'ad2_failures.json'
 ENR_FAILURES_FILE = 'enr_failures.json'
+LARS_PAGE = 'EG-ENR-1.6.html'
 _AD2_FILENAME_RE = re.compile(r'^EG-AD-2\.([A-Za-z0-9]+)\.html$')
 
 
@@ -228,6 +234,12 @@ def _write_vfr_outputs(out_dir, cache_root):
     return result
 
 
+def _discard_lars_files(out_dir):
+    """Remove ``lars.json`` and ``lars_failures.json`` if they exist."""
+    for filename in (LARS_FILE, LARS_FAILURES_FILE):
+        (pathlib.Path(out_dir) / filename).unlink(missing_ok=True)
+
+
 def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
                cache_root=None):
     """
@@ -236,10 +248,15 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     AD 2 page and row failures are written to ``ad2_failures.json`` in the
     output directory; ENR-2.1 boundary failures are written to
     ``enr_failures.json``. Neither stops the other output, and the latter is
-    written as an empty list when there are none.
+    written as an empty list when there are none. When the optional ENR-1.6
+    page is present, ``lars.json`` and ``lars_failures.json`` are written.
+    When it is absent or cannot be parsed, both are removed from the output
+    directory, ``lars_error`` records any parse reason, and the other exports
+    still run.
 
     :return: ``{'airspaces': ..., 'airfields': [...], 'danger_vors': ...,
-        'ad2_failures': [...], 'enr_failures': [...], 'pages_dir': str,
+        'ad2_failures': [...], 'enr_failures': [...], 'lars': {...} or None,
+        'lars_error': str or None, 'lars_page': str, 'pages_dir': str,
         'ad2_pages_read': int, 'enr_sources': {...}, 'warnings': [...]}``,
         plus the ``--date`` VFR keys (``vfr_sites``, ``vrps``, ``obstacles``
         and their failures/dates/errors).
@@ -263,6 +280,18 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     danger_vors = write_danger_vors_files(
         documents['ENR-5.1'], documents['ENR-4.1'], str(out_dir))
 
+    lars_path = pathlib.Path(pages_dir) / LARS_PAGE
+    lars = None
+    lars_error = None
+    if lars_path.is_file():
+        try:
+            lars = write_lars_file(
+                lars_path.read_text(encoding='utf-8'), str(out_dir))
+        except ValueError as error:
+            lars_error = str(error)
+    if lars is None:
+        _discard_lars_files(out_dir)
+
     failures = read_failures + list(airspaces.get('failures') or [])
     enr_failures = list(airspaces.get('enr_failures') or [])
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -281,6 +310,9 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         'danger_vors': danger_vors,
         'ad2_failures': failures,
         'enr_failures': enr_failures,
+        'lars': lars,
+        'lars_error': lars_error,
+        'lars_page': str(lars_path),
         'pages_dir': str(pages_dir),
         'ad2_pages_read': len(ad2_pages),
         'enr_sources': sources,
@@ -328,6 +360,20 @@ def main(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     }
     for filename in OUTPUT_FILES:
         print(f'{filename}: {counts[filename]} entries')
+
+    lars = result['lars']
+    if lars is None:
+        if result['lars_error'] is not None:
+            print(f'{LARS_FILE}: not written ({result["lars_error"]})')
+        else:
+            print(f'{LARS_FILE}: not written '
+                  f'(ENR-1.6 page missing: {result["lars_page"]})')
+    else:
+        print(f'{LARS_FILE}: {len(lars["lars"])} entries')
+        print(f'{LARS_FAILURES_FILE}: {len(lars["failures"])} failures')
+        for failure in lars['failures']:
+            print(f'  skipped {failure["name"]} (row {failure["row"]}): '
+                  f'{failure["reason"]}', file=sys.stderr)
 
     if date is not None:
         if result['vfr_error'] is not None:
@@ -394,7 +440,12 @@ def parse_args(argv=None):
 
 def cli(argv=None):
     """
-    Run the command; return 1 when any AD 2 row or ENR-2.1 boundary failed.
+    Run the command; return 1 when any row or boundary parse failed.
+
+    A missing ENR-1.6 page is not a failure: ``lars.json`` is simply not
+    written and the exit code is unchanged. An unparseable ENR-1.6 page is a
+    failure: ``lars.json`` is not written, the reason is printed and the exit
+    code is 1; the other outputs are still written.
     """
     args = parse_args(argv)
     try:
@@ -405,9 +456,13 @@ def cli(argv=None):
     except (FileNotFoundError, NotADirectoryError) as error:
         print(f'error: {error}', file=sys.stderr)
         return 2
+    lars_failures = (result['lars']['failures']
+                     if result['lars'] is not None else [])
     failed = (
         result['ad2_failures']
         or result['enr_failures']
+        or lars_failures
+        or result['lars_error']
         or result.get('vfr_error')
         or result.get('vrp_error')
         or result.get('obstacles_error')

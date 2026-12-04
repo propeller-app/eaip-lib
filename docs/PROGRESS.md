@@ -209,3 +209,17 @@
 - Done: `scripts/export_all.py --date` writes `obstacles.json` (e39 step 6 schema) and `obstacles-meta.json`; missing cache is a warning and no file, as for the other VFR datasets. No filtering/dedupe; malformed rows reported and skipped; Excel dates use `datemode`.
 - Verify: 382 tests OK (test-first additions in `tests/test_vfr.py`). Real `tmp/vfr-review/obstacles/VFR_Obstacles_2026_11_26.xls` parsed read-only: 10,789 rows, 0 failures, 2,872 with `Southern`, all 6 negative-ground rows kept.
 - Next: caa-map can read `obstacles.json`/`obstacles-meta.json`. Issues: this repo has no `pyproject.toml`/`uv.lock`, so the promised `uv add xlrd` produced no diff; xlrd 2.0.2 was installed offline and added to `requirements.txt`. e39's sample chart list for UK0229G149F says `Sheet 8`, but the row's flag is `Sheet 7`.
+
+## 2026-12-04 (E43b)
+- Gate: cached 2026-11-26 ENR 1.6 4.1.6 (after `remove_noncurrent_amendments`) has one table, 28 rows including the header (27 data rows), five columns Unit / Position / Frequency (MHz)/Channel / Service Radius (NM) / Availability/ Remarks; Farnborough sectors are separate rows, East/North have blank radius and hours, Farnborough West prints `See ENR 6-11` as radius and `See paragraph 4.1.7.` in the remarks cell; the only multi-line data cells are two `<br>`-split remarks, and there are no footnotes.
+- Done: `eaip/export.py` adds `parse_lars`/`write_lars_file` (one entry per row; unit str, position/frequency/radius/hours lists in page order, empty lists for blank cells; unexplained rows go to failures with row/name/reason). `scripts/export_all.py` treats ENR-1.6 as optional, writes `lars.json` + `lars_failures.json` and prints counts/failures, exits 1 on LARS row failures, and when the page is missing prints that `lars.json` was not written without changing the other outputs or exit code.
+- Tests: 13 new invented-data tests in `tests/test_lars.py`; full suite 408/408 OK.
+- Verify: `--date 2026-11-26` into a fresh temp dir gives 27 entries, 27 source rows, 0 failures; Bournemouth and the three Farnborough entries match the page; all other output files byte-identical to `out-live` except the timestamped `obstacles-meta.json`.
+- Next: caa-map can read `lars.json`/`lars_failures.json`. Issues: no E43b entry in PLAN.md to tick; nothing committed.
+
+## 2026-12-04 (E43c)
+- Done: invalid ENR-1.6 (parse `ValueError`) now prints `lars.json: not written` with the reason, still writes every other output (including `ad2_failures.json`, `enr_failures.json` and the VFR/VRP/obstacle files) and exits 1; `lars_error` is added to the `export_all` result and docstrings describe the failure.
+- Done: whenever `lars.json` is not produced (page missing or invalid), stale `lars.json` and `lars_failures.json` are removed from the output directory and nothing else is touched; a missing page still leaves the exit code unchanged.
+- Tests: 3 new invented-data tests in `tests/test_lars.py`; full suite 411/411 OK.
+- Verify: `--date 2026-11-26` into a fresh temp dir gives 27 LARS entries, 0 LARS failures; exit 1 comes from pre-existing VFR row and ENR boundary failures.
+- Next: nothing outstanding for E43c. Issues: none; no network used and nothing committed.

@@ -9,7 +9,7 @@ from bs4 import BeautifulSoup
 from eaip.amendments import remove_noncurrent_amendments
 from eaip.airspace.boundary import (BoundaryError, parse_ad2_boundary,
                                     parse_boundaries)
-from eaip.enr21 import parse_enr21
+from eaip.enr21 import _text_with_breaks, parse_enr21
 from eaip.enr41 import parse_enr41
 from eaip.enr51 import parse_enr51, parse_enr51_boundaries
 
@@ -19,6 +19,11 @@ _KEYWORDS = ('TMA', 'CTR', 'CTA')
 _TARGETS = {'TMA': 'tma', 'CTR': 'ctrs', 'CTA': 'ctas'}
 _FILES = (('ctas', 'ctas.json'), ('ctrs', 'ctrs.json'),
           ('tma', 'tma.json'), ('skipped', 'skipped_airspaces.json'))
+LARS_FILE = 'lars.json'
+LARS_FAILURES_FILE = 'lars_failures.json'
+_LARS_NUMBER = '4.1.6'
+_LARS_HEADERS = ('Unit', 'Position', 'Frequency', 'Service Radius',
+                 'Availability')
 _FL_RE = re.compile(r'^FL\s+(\d+)$')
 _FREQUENCY_RE = re.compile(r'^(\d+(?:\.\d+)?)\s*(?:MHz)?$')
 _SERVICE_FREQUENCY_RE = re.compile(r'\d{3}\.\d{3}')
@@ -1600,3 +1605,167 @@ def write_danger_vors_files(enr51_html: str, enr41_html: str,
                   encoding='utf-8') as handle:
             json.dump(value, handle, ensure_ascii=False, indent=1)
     return {'danger': danger, 'vors': vors}
+
+
+def _lars_section(soup: BeautifulSoup):
+    """
+    The ENR 1.6 paragraph 4.1.6 ``div``, found by its printed number.
+
+    The paragraph id (``ENR-1.6.4.1.6``) is used as a fallback. A page with
+    two matching paragraphs is ambiguous and raises.
+    """
+    matches = []
+    for div in soup.find_all('div'):
+        number = div.find('span', class_='Numbering', recursive=False)
+        if number is None:
+            continue
+        if ' '.join(number.get_text(' ', strip=True).split()) == _LARS_NUMBER:
+            matches.append(div)
+
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise ValueError(
+            f'ENR 1.6 paragraph {_LARS_NUMBER} is ambiguous: '
+            f'{len(matches)} matches')
+
+    by_id = soup.find(id='ENR-1.6.4.1.6')
+    if by_id is not None:
+        return by_id
+    raise ValueError(f'ENR 1.6 paragraph {_LARS_NUMBER} not found')
+
+
+def _lars_lines(cell) -> typing.List[str]:
+    """
+    Printed lines of one table cell, in page order.
+
+    Each paragraph and each ``<br>``-separated line is one value. Empty
+    cells give an empty list.
+    """
+    paragraphs = cell.find_all('p')
+    elements = paragraphs or [cell]
+    values = []
+    for element in elements:
+        for line in _text_with_breaks(element).split('\n'):
+            line = ' '.join(line.split())
+            if line:
+                values.append(line)
+    return values
+
+
+def parse_lars(html: str) -> typing.Tuple[
+        typing.List[dict], typing.List[dict]]:
+    """
+    Parse ENR 1.6 paragraph 4.1.6 (LARS) into one entry per source row.
+
+    The table columns are Unit, Position, Frequency (MHz)/Channel, Service
+    Radius (NM) and Availability/Remarks. Every value is kept as printed
+    text, with no ICAO matching, airfield filtering or frequency choice.
+    Multiple values in one cell stay a list in page order; blank cells give
+    an empty list. The Availability/Remarks cell is exported under ``hours``
+    so any remarks printed there are kept with the row. Units are MHz or the
+    printed channel (frequency), nautical miles (radius) and the printed
+    position format; nothing is converted.
+
+    A row with the wrong cell count, a missing unit or a multi-line unit is
+    not exported: it is returned as a failure with ``row`` (1-based table row,
+    header included), ``name`` and ``reason``. No row is silently skipped.
+
+    :param html: The eAIP ENR 1.6 HTML document.
+    :return: ``(entries, failures)``. Each entry has ``unit``, ``position``,
+        ``frequency``, ``radius``, ``hours`` and ``source`` keys, in document
+        order.
+    :raises ValueError: If paragraph 4.1.6, its table or the expected header
+        is missing or ambiguous.
+    """
+    soup = remove_noncurrent_amendments(BeautifulSoup(html, 'html.parser'))
+    section = _lars_section(soup)
+
+    tables = section.find_all('table')
+    if len(tables) != 1:
+        raise ValueError(
+            f'ENR 1.6 paragraph {_LARS_NUMBER}: expected one table, '
+            f'found {len(tables)}')
+    table = tables[0]
+    rows = table.find_all('tr')
+    if not rows:
+        raise ValueError(
+            f'ENR 1.6 paragraph {_LARS_NUMBER}: table has no rows')
+
+    header = rows[0].find_all(['th', 'td'], recursive=False)
+    labels = [' '.join(_lars_lines(cell)) for cell in header]
+    if len(labels) != len(_LARS_HEADERS):
+        raise ValueError(
+            f'ENR 1.6 paragraph {_LARS_NUMBER} header: expected '
+            f'{len(_LARS_HEADERS)} columns, found {len(labels)}')
+    for label, expected in zip(labels, _LARS_HEADERS):
+        if not label.startswith(expected):
+            raise ValueError(
+                f'ENR 1.6 paragraph {_LARS_NUMBER} header: expected '
+                f'{expected!r}, found {label!r}')
+
+    entries = []
+    failures = []
+    for row_number, row in enumerate(rows[1:], start=2):
+        cells = row.find_all(['td', 'th'], recursive=False)
+        name = ' '.join(_lars_lines(cells[0])) if cells else ''
+        if len(cells) != len(_LARS_HEADERS):
+            failures.append({
+                'row': row_number,
+                'name': name,
+                'reason': (f'expected {len(_LARS_HEADERS)} columns, '
+                           f'found {len(cells)}'),
+            })
+            continue
+
+        units = _lars_lines(cells[0])
+        if not units:
+            failures.append({
+                'row': row_number,
+                'name': '',
+                'reason': 'missing unit',
+            })
+            continue
+        if len(units) != 1:
+            failures.append({
+                'row': row_number,
+                'name': ' '.join(units),
+                'reason': f'unit has {len(units)} lines',
+            })
+            continue
+
+        entries.append({
+            'unit': units[0],
+            'position': _lars_lines(cells[1]),
+            'frequency': _lars_lines(cells[2]),
+            'radius': _lars_lines(cells[3]),
+            'hours': _lars_lines(cells[4]),
+            'source': 'ENR-1.6',
+        })
+
+    return entries, failures
+
+
+def write_lars_file(html: str, out_dir: str) -> typing.Dict[str, list]:
+    """
+    Parse ENR 1.6 paragraph 4.1.6 and write ``lars.json`` and
+    ``lars_failures.json``.
+
+    Files use UTF-8 and one-space indentation; the directory is created if
+    needed. Row failures are written, not raised.
+
+    :param html: The eAIP ENR 1.6 HTML document.
+    :param out_dir: Directory to write the files into.
+    :return: ``{'lars': [...], 'failures': [...]}`` as from
+        :func:`parse_lars`.
+    :raises ValueError: If the paragraph, table or header is missing or
+        ambiguous.
+    """
+    entries, failures = parse_lars(html)
+    os.makedirs(out_dir, exist_ok=True)
+    for filename, value in ((LARS_FILE, entries),
+                            (LARS_FAILURES_FILE, failures)):
+        with open(os.path.join(out_dir, filename), 'w',
+                  encoding='utf-8') as handle:
+            json.dump(value, handle, ensure_ascii=False, indent=1)
+    return {'lars': entries, 'failures': failures}
