@@ -143,10 +143,11 @@ class TestFetchCli(unittest.TestCase):
                           for page in fetch.ENR_PAGES])
         self.assertNotIn(fetch.page_url('menu', AIRAC_DATE),
                          [url for url, _ in opener.calls])
-        self.assertEqual(sleeper.calls, [2.0, 2.0, 2.0])
+        self.assertEqual(sleeper.calls, [2.0] * 4)
         self.assertEqual(code, 0)
         self.assertIn('ENR-1.6: fetched', out)
         self.assertIn('ENR-2.1: fetched', out)
+        self.assertIn('ENR-2.2: fetched', out)
 
     def test_menu_is_fetched_first_then_enr_then_sorted_ad2(self):
         pages = list(fetch.ENR_PAGES) + ['AD-2.EGKK', 'AD-2.EGKR']
@@ -159,11 +160,11 @@ class TestFetchCli(unittest.TestCase):
         self.assertEqual([url for url, _ in opener.calls],
                          [fetch.page_url(page, AIRAC_DATE)
                           for page in expected])
-        # One wait after the menu, then five between the six later requests.
-        self.assertEqual(sleeper.calls, [2.0] * 6)
+        # One wait after the menu, then six between the seven later requests.
+        self.assertEqual(sleeper.calls, [2.0] * 7)
         self.assertEqual(code, 0)
         self.assertIn('menu: fetched', out)
-        self.assertIn('fetched: 7', out)
+        self.assertIn('fetched: 8', out)
 
     def test_cached_menu_is_parsed_and_not_requested(self):
         pages = list(fetch.ENR_PAGES) + ['AD-2.EGKK', 'AD-2.EGKR']
@@ -176,7 +177,7 @@ class TestFetchCli(unittest.TestCase):
         self.assertNotIn(fetch.page_url('menu', AIRAC_DATE), urls)
         self.assertEqual(urls, [fetch.page_url(page, AIRAC_DATE)
                                 for page in pages])
-        self.assertEqual(sleeper.calls, [2.0] * 5)
+        self.assertEqual(sleeper.calls, [2.0] * 6)
         self.assertEqual(code, 0)
         self.assertIn('menu: cached', out)
         self.assertIn('cached: 1', out)
@@ -208,7 +209,7 @@ class TestFetchCli(unittest.TestCase):
         ])
         self.assertEqual(sleeper.calls, [2.0])
         self.assertEqual(code, 1)
-        self.assertIn('not attempted: 5', out)
+        self.assertIn('not attempted: 6', out)
 
     def test_zero_limit_with_no_cached_menu_aborts(self):
         with TemporaryCache() as root:
@@ -233,7 +234,7 @@ class TestFetchCli(unittest.TestCase):
         self.assertIn('menu: needed but not cached', out)
         self.assertIn('AD 2 pages: unknown until the menu is fetched', out)
         self.assertIn('cached: 0', out)
-        self.assertIn('would fetch: 5', out)
+        self.assertIn('would fetch: 6', out)
         self.assertIn(fetch.page_url('menu', AIRAC_DATE), out)
         self.assertIn(fetch.page_url('ENR-2.1', AIRAC_DATE), out)
 
@@ -253,7 +254,7 @@ class TestFetchCli(unittest.TestCase):
         self.assertEqual(before, after)
         self.assertIn('menu: cached', out)
         self.assertIn('cached: 2', out)
-        self.assertIn('would fetch: 5', out)
+        self.assertIn('would fetch: 6', out)
         self.assertIn(fetch.page_url('menu', AIRAC_DATE), out)
         for page in ('ENR-1.6', 'ENR-4.1', 'ENR-5.1',
                      'AD-2.EGKK', 'AD-2.EGKR'):
@@ -269,7 +270,7 @@ class TestFetchCli(unittest.TestCase):
         self.assertEqual(sleeper.calls, [])
         self.assertEqual(code, 0)
         self.assertIn('cached: 1', out)
-        self.assertIn('would fetch: 5', out)
+        self.assertIn('would fetch: 6', out)
         self.assertNotIn(fetch.page_url('menu', AIRAC_DATE), out)
         for page in ('ENR-1.6', 'ENR-4.1', 'ENR-5.1',
                      'AD-2.EGKA', 'AD-2.EGKK'):
@@ -278,8 +279,8 @@ class TestFetchCli(unittest.TestCase):
     def test_failure_file_lists_every_failure_from_the_run(self):
         with TemporaryCache() as root:
             write_cache(root, 'menu', menu_html())
-            responses = [  # ENR-1.6, 2.1 and 4.1 fail; ENR-5.1 succeeds.
-                (404, b''), (500, b''), (404, b''),
+            responses = [  # ENR-1.6, 2.1, 2.2 and 4.1 fail; ENR-5.1 succeeds.
+                (404, b''), (500, b''), (404, b''), (404, b''),
                 (200, page_html('ENR-5.1')),
                 (200, page_html('AD-2.EGKK')), (200, page_html('AD-2.EGKR')),
             ]
@@ -290,7 +291,7 @@ class TestFetchCli(unittest.TestCase):
                  / 'fetch_failures.json').read_text(encoding='utf-8'))
         self.assertEqual(code, 1)
         self.assertEqual([entry['page'] for entry in failures['failures']],
-                         ['ENR-1.6', 'ENR-2.1', 'ENR-4.1'])
+                         ['ENR-1.6', 'ENR-2.1', 'ENR-2.2', 'ENR-4.1'])
 
     def test_delay_below_one_second_is_a_bad_argument(self):
         with TemporaryCache() as root:

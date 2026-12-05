@@ -10,6 +10,7 @@ from eaip.amendments import remove_noncurrent_amendments
 from eaip.airspace.boundary import (BoundaryError, parse_ad2_boundary,
                                     parse_boundaries)
 from eaip.enr21 import _text_with_breaks, parse_enr21
+from eaip.enr22 import match_icao, parse_enr22
 from eaip.enr41 import parse_enr41
 from eaip.enr51 import parse_enr51, parse_enr51_boundaries
 
@@ -21,6 +22,8 @@ _FILES = (('ctas', 'ctas.json'), ('ctrs', 'ctrs.json'),
           ('tma', 'tma.json'), ('skipped', 'skipped_airspaces.json'))
 LARS_FILE = 'lars.json'
 LARS_FAILURES_FILE = 'lars_failures.json'
+MATZ_FILE = 'matz_raw.json'
+MATZ_FAILURES_FILE = 'matz_failures.json'
 _LARS_NUMBER = '4.1.6'
 _LARS_HEADERS = ('Unit', 'Position', 'Frequency', 'Service Radius',
                  'Availability')
@@ -2012,3 +2015,53 @@ def write_lars_file(html: str, out_dir: str) -> typing.Dict[str, list]:
                   encoding='utf-8') as handle:
             json.dump(value, handle, ensure_ascii=False, indent=1)
     return {'lars': entries, 'failures': failures}
+
+
+def export_matz(html: str,
+                airfields: typing.Iterable[dict] = (),
+                vfr_sites: typing.Iterable[dict] = ()) -> typing.Tuple[
+                    typing.List[dict], typing.List[dict]]:
+    """
+    Parse ENR 2.2 paragraph 2.4 and attach ICAO codes by exact name.
+
+    ``icao`` comes only from an exact case- and spacing-insensitive match
+    against the exported airfields (``id``) or VFR sites (``icao``). There is
+    no fuzzy matching; an unmatched or conflicting name keeps ``None``.
+
+    :return: ``(records, failures)`` as from :func:`eaip.enr22.parse_enr22`.
+    """
+    records, failures = parse_enr22(html)
+    for record in records:
+        record['icao'] = match_icao(record['name'], airfields, vfr_sites)
+    return records, failures
+
+
+def write_matz_file(html: str, out_dir: str,
+                    airfields: typing.Iterable[dict] = (),
+                    vfr_sites: typing.Iterable[dict] = ()) -> typing.Dict[str, list]:
+    """
+    Parse ENR 2.2 paragraph 2.4 and write ``matz_raw.json`` and
+    ``matz_failures.json``.
+
+    Files use UTF-8 and one-space indentation; the directory is created if
+    needed. Row failures are written, not raised. Limits stay as printed
+    (no AGL conversion) and stubs with a dash or ``See Remark`` are ``null``.
+
+    :param html: The eAIP ENR 2.2 HTML document.
+    :param out_dir: Directory to write the files into.
+    :param airfields: Exported airfield records used for exact-name ICAO
+        matching.
+    :param vfr_sites: Exported VFR site records used for exact-name ICAO
+        matching.
+    :return: ``{'matz': [...], 'failures': [...]}``.
+    :raises ValueError: If the paragraph, table or header is missing or
+        ambiguous.
+    """
+    records, failures = export_matz(html, airfields, vfr_sites)
+    os.makedirs(out_dir, exist_ok=True)
+    for filename, value in ((MATZ_FILE, records),
+                            (MATZ_FAILURES_FILE, failures)):
+        with open(os.path.join(out_dir, filename), 'w',
+                  encoding='utf-8') as handle:
+            json.dump(value, handle, ensure_ascii=False, indent=1)
+    return {'matz': records, 'failures': failures}

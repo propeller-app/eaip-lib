@@ -23,6 +23,7 @@ It is the data source for the sibling `../caa-map` VFR chart project.
 | `eaip/airspace/geog.py` | `Geog` ABC: base for all geometry/vertical objects holding the regex match + parent airspace |
 | `eaip/airspace/lateral/{line,arc,circle,parallel}.py` | `Line` (start/end DMS points), `Arc` (adds direction/radius/centre), `Circle` (radius/centre), `Parallel` (line of latitude) |
 | `eaip/airspace/vertical/{altitude,level}.py` | `Altitude` (FT ALT/AGL), `Level` (SFC / FLxxx) |
+| `eaip/enr22.py` | ENR-2.2 paragraph 2.4 MATZ rows as raw records (centre, elevation, core, two stubs, unit, frequency) |
 | `tests/airfield.py` | Single unittest: fetches EGKR live from the eAIP and checks the ICAO code |
 
 ## 3. Public API
@@ -47,9 +48,9 @@ Output schema: Python objects (dataclass/plain classes with `cached_property`), 
 Coordinates are WGS84 parsed from DMS to decimal degrees (floats). Units: distances metres,
 arc/circle radii nautical miles, altitudes/elevations feet, frequencies MHz.
 
-Not yet extracted: ENR-2.1 (CTA/CTR/TMA as standalone airspace list — `EAIP_AIRSPACES_URL` is defined
-but unused), navaids (VOR/DME/NDB), waypoints/VRPs, obstacles, danger/prohibited/restricted areas
-(EG D/P/R), MATZ details beyond 2.17 rows, and the `ppr` flag (hardcoded `False`).
+The list above is not exhaustive of later work: ENR-1.6, ENR-2.1, ENR-2.2 (MATZ), ENR-4.1, ENR-5.1
+and the VFR/VRP/obstacle datasets now have parsers in `eaip/` and exports in `scripts/export_all.py`.
+The `ppr` flag remains hardcoded `False`.
 
 ## 5. Fetching, caching, rate handling
 

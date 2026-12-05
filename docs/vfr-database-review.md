@@ -7,16 +7,17 @@ Reviewer: OpenCode session; all downloaded data is in `tmp/vfr-review/` (gitigno
 
 The CAA 1:500,000 VFR chart shows features that the UK AIP does not publish:
 unlicensed aerodromes, military and foreign aerosites, disused aerodromes,
-obstacles, VRPs and MATZ. `caa-map` has data for licensed ADs and airspace but
-not for these. This review looked for non-eAIP sources, downloaded and profiled
-them, and proposes how to extract them.
+obstacles and VRPs. MATZ is published in eAIP ENR 2.2, so this review only
+needed non-eAIP sources for the other features. `caa-map` has data for licensed
+ADs and airspace but not for these. This review looked for non-eAIP sources,
+downloaded and profiled them, and proposes how to extract them.
 
 **Recommendation:** use the NATS VFR database **CSV** as the source of truth
 (the KML is a derived, slightly stale visualisation). It adds 446 active
 aerodrome/helicopter sites and 188 disused sites that are on the chart and not
 in the civil AIP, plus 35 military navaids. The VFR obstacle list and the VRP
-list are useful follow-ons. MATZ is still not covered by any public dataset
-found here.
+list are useful follow-ons. MATZ is not in this dataset, but it is published in
+the eAIP at ENR 2.2 paragraph 2.4 and is exported from there by E60.
 
 ## 2. Sources reviewed
 
@@ -192,9 +193,10 @@ From the Digital Datasets page, in likely order of value:
 5. **UAS Flight Restrictions** (XML/KML) — UAS-only; probably not chart
    furniture.
 
-Still not covered by any source found: **MATZ** (military AIP, E9) and the
-frequency reference cards are PDF only, so they are a manual cross-check, not a
-dataset.
+**MATZ** is not in any non-eAIP source reviewed here, but it is published in the
+NATS eAIP at ENR 2.2 paragraph 2.4 (E9/E60), so no non-eAIP dataset is needed.
+The frequency reference cards are PDF only, so they are a manual cross-check,
+not a dataset.
 
 ## 8. Gap analysis against caa-map
 
@@ -204,7 +206,7 @@ dataset.
 | `vrps.json` | 420 hand-made entries | The VRP dataset gives 404 current ones (7 new, 23 stale) |
 | `vors.json` | 21 civil VORs from ENR-4.1 | 35 military NAV rows (23 with idents); not duplicates of ENR-4.1 |
 | obstacles | none | 10,789 VFR obstacles with height and chart flags |
-| `matz.json` | `matz_raw.json`, hand-made | nothing |
+| `matz.json` | eAIP ENR 2.2 paragraph 2.4 via `matz_raw.json` (E60) | nothing (the VFR database has no MATZ rows) |
 | airspace `squawk` | empty | SSR list is the candidate (not reviewed) |
 
 ## 9. Extraction plan
@@ -325,7 +327,8 @@ entries with 404 current ones (7 additions, 23 removals to review).
   before using it as the only filter.
 - **Obstacle threshold:** the file is not strictly ≥100 m AGL (min 66 ft), so
   copying the "100 m AGL" description into docs would be wrong.
-- **MATZ and airspace frequencies/squawk** remain out of scope here; the
+- **MATZ** is now sourced from eAIP ENR 2.2 paragraph 2.4 (E9/E60), not from
+  this dataset. **Airspace frequencies/squawk** remain out of scope here; the
   Digital Datasets page gives candidates but they are not reviewed.
 
 ## 11. Appendix — artefacts and reproduction

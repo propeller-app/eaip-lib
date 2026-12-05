@@ -162,7 +162,7 @@
 ## 2026-12-01 (VFR source review)
 - Done: reviewed and downloaded the NATS VFR database CSV/KML, VFR obstacle XLS, VRP CSV and update form into gitignored `tmp/vfr-review/`; report in `docs/vfr-database-review.md`.
 - Finding: the CSV has 671 data sites (483 active: 350 AD, 98 HELI, 35 NAV; 188 disused). 446 active AD/HELI sites and 188 disused sites are on the chart but not in AD 2; the KML is a stale subset (666 placemarks, 5 missing).
-- Finding: the obstacle XLS has 10,789 rows (5,788 onshore + 3,400 offshore turbines) and the VRP CSV 404 rows (caa-map's `vrps.json` has 7 missing / 23 stale names). MATZ still has no public dataset.
+- Finding: the obstacle XLS has 10,789 rows (5,788 onshore + 3,400 offshore turbines) and the VRP CSV 404 rows (caa-map's `vrps.json` has 7 missing / 23 stale names). This VFR database has no MATZ rows; MATZ is published in eAIP ENR 2.2 paragraph 2.4 (later extracted by E60).
 - Next: decide the caa-map contract (separate `vfr_sites.json` vs merging into `airfields.json`), the NAV MHz/kHz rule and the XLS dependency before writing `eaip/vfr.py`.
 - Issues: no code changed, nothing committed. Only `.gitignore` (`/tmp/`) and this report/PROGRESS note were added.
 
@@ -223,3 +223,9 @@
 - Tests: 3 new invented-data tests in `tests/test_lars.py`; full suite 411/411 OK.
 - Verify: `--date 2026-11-26` into a fresh temp dir gives 27 LARS entries, 0 LARS failures; exit 1 comes from pre-existing VFR row and ENR boundary failures.
 - Next: nothing outstanding for E43c. Issues: none; no network used and nothing committed.
+
+## 2026-12-05 (E60)
+- Gate: saved ENR 2.2 paragraph 2.4 (AIRAC 2026-11-26) has one table with 8 columns and 27 data rows covering centre, elevation, core radius/limits, two stubs, controlling unit/frequency, hours and remarks. Stub headings are the printed `°T to AD` values (towards the aerodrome), not outbound radials.
+- Done: `eaip/fetch.py` adds ENR-2.2 URL/filename/page; new `eaip/enr22.py` parses one record per row and matches ICAO only by exact normalised name against exported airfields/VFR data. `scripts/export_all.py` writes optional `matz_raw.json` + `matz_failures.json`; limits stay as printed, Warton's `See Remark` core is kept as text with null stubs, and non-standard rows (Middle Wallop, Mildenhall, Warton) carry their remarks source.
+- Verify: full suite 435/435 OK. Live `--date 2026-11-26` into `/tmp/opencode/e60-out` gives 27 MATZ records, 0 failures, 17 rows with a null stub, 3 non-standard and 1 null ICAO (Ternhill); exit 1 is only ABERDEEN CTA 3 and the Woodvale VFR row as before. Saved page was placed at `.cache/eaip-lib/2026-11-26/EG-ENR-2.2.html`.
+- Next: caa-map can consume `matz_raw.json`. Its hand-made Wattisham limits are AGL and match the published ALT limits once the 283 ft elevation is subtracted; caa-map must do that conversion. Issues: none new.

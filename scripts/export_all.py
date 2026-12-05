@@ -15,11 +15,11 @@ With neither ``--date`` nor ``--pages-dir`` the page directory is
 ``tests/fixtures``, exactly as before. ``--date`` reads
 ``.cache/eaip-lib/<date>``; ``--pages-dir`` reads an explicit directory.
 When either option is given, every page must come from that directory; a
-missing required ENR page is an error and nothing is written. The ENR-1.6
-page is optional: when it is absent the other exports still run and
-``lars.json`` is not written. When it cannot be parsed, ``lars.json`` is not
-written, the reason is reported and the exit code is 1, but the other exports
-still run; stale LARS files are removed in both cases.
+missing required ENR page is an error and nothing is written. The ENR-1.6 and
+ENR-2.2 pages are optional: when one is absent the other exports still run and
+its JSON is not written. When one cannot be parsed, its JSON is not written,
+the reason is reported and the exit code is 1, but the other exports still
+run; stale files for that page are removed in both cases.
 """
 import argparse
 import datetime
@@ -30,9 +30,10 @@ import sys
 
 from eaip import fetch, vfr
 from eaip.export import (FMC_FAILURES_FILE, FMC_FILE, LARS_FAILURES_FILE,
-                         LARS_FILE, write_airfields_file, write_airspace_files,
+                         LARS_FILE, MATZ_FAILURES_FILE, MATZ_FILE,
+                         write_airfields_file, write_airspace_files,
                          write_danger_vors_files, write_fmc_file,
-                         write_lars_file)
+                         write_lars_file, write_matz_file)
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -62,6 +63,7 @@ OUTPUT_FILES = (
 AD2_FAILURES_FILE = 'ad2_failures.json'
 ENR_FAILURES_FILE = 'enr_failures.json'
 LARS_PAGE = 'EG-ENR-1.6.html'
+MATZ_PAGE = 'EG-ENR-2.2.html'
 _AD2_FILENAME_RE = re.compile(r'^EG-AD-2\.([A-Za-z0-9]+)\.html$')
 
 
@@ -241,6 +243,12 @@ def _discard_lars_files(out_dir):
         (pathlib.Path(out_dir) / filename).unlink(missing_ok=True)
 
 
+def _discard_matz_files(out_dir):
+    """Remove ``matz_raw.json`` and ``matz_failures.json`` if they exist."""
+    for filename in (MATZ_FILE, MATZ_FAILURES_FILE):
+        (pathlib.Path(out_dir) / filename).unlink(missing_ok=True)
+
+
 def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
                cache_root=None):
     """
@@ -255,12 +263,15 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     optional ENR-1.6 page is present, ``lars.json`` and
     ``lars_failures.json`` are written. When it is absent or cannot be
     parsed, both are removed from the output directory, ``lars_error``
-    records any parse reason, and the other exports still run.
+    records any parse reason, and the other exports still run. The optional
+    ENR-2.2 page works the same way for ``matz_raw.json`` and
+    ``matz_failures.json`` (``matz``, ``matz_error``).
 
     :return: ``{'airspaces': ..., 'airfields': [...], 'danger_vors': ...,
         'fmcs': [...], 'fmc_failures': [...], 'ad2_failures': [...],
         'enr_failures': [...], 'lars': {...} or None, 'lars_error': str or
-        None, 'lars_page': str, 'pages_dir': str, 'ad2_pages_read': int,
+        None, 'lars_page': str, 'matz': {...} or None, 'matz_error': str or
+        None, 'matz_page': str, 'pages_dir': str, 'ad2_pages_read': int,
         'enr_sources': {...}, 'warnings': [...]}``, plus the ``--date`` VFR
         keys (``vfr_sites``, ``vrps``, ``obstacles`` and their
         failures/dates/errors).
@@ -309,6 +320,21 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
 
     vfr_outputs = (_write_vfr_outputs(out_dir, cache_root)
                    if date is not None else {})
+
+    matz_path = pathlib.Path(pages_dir) / MATZ_PAGE
+    matz = None
+    matz_error = None
+    if matz_path.is_file():
+        try:
+            matz = write_matz_file(
+                matz_path.read_text(encoding='utf-8'), str(out_dir),
+                airfields=airfields,
+                vfr_sites=vfr_outputs.get('vfr_sites') or [])
+        except ValueError as error:
+            matz_error = str(error)
+    if matz is None:
+        _discard_matz_files(out_dir)
+
     result = {
         'airspaces': airspaces,
         'airfields': airfields,
@@ -320,6 +346,9 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         'lars': lars,
         'lars_error': lars_error,
         'lars_page': str(lars_path),
+        'matz': matz,
+        'matz_error': matz_error,
+        'matz_page': str(matz_path),
         'pages_dir': str(pages_dir),
         'ad2_pages_read': len(ad2_pages),
         'enr_sources': sources,
@@ -386,6 +415,20 @@ def main(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         print(f'{LARS_FILE}: {len(lars["lars"])} entries')
         print(f'{LARS_FAILURES_FILE}: {len(lars["failures"])} failures')
         for failure in lars['failures']:
+            print(f'  skipped {failure["name"]} (row {failure["row"]}): '
+                  f'{failure["reason"]}', file=sys.stderr)
+
+    matz = result['matz']
+    if matz is None:
+        if result['matz_error'] is not None:
+            print(f'{MATZ_FILE}: not written ({result["matz_error"]})')
+        else:
+            print(f'{MATZ_FILE}: not written '
+                  f'(ENR-2.2 page missing: {result["matz_page"]})')
+    else:
+        print(f'{MATZ_FILE}: {len(matz["matz"])} entries')
+        print(f'{MATZ_FAILURES_FILE}: {len(matz["failures"])} failures')
+        for failure in matz['failures']:
             print(f'  skipped {failure["name"]} (row {failure["row"]}): '
                   f'{failure["reason"]}', file=sys.stderr)
 
@@ -456,10 +499,10 @@ def cli(argv=None):
     """
     Run the command; return 1 when any row or boundary parse failed.
 
-    A missing ENR-1.6 page is not a failure: ``lars.json`` is simply not
-    written and the exit code is unchanged. An unparseable ENR-1.6 page is a
-    failure: ``lars.json`` is not written, the reason is printed and the exit
-    code is 1; the other outputs are still written.
+    A missing ENR-1.6 or ENR-2.2 page is not a failure: its JSON is simply not
+    written and the exit code is unchanged. An unparseable ENR-1.6 or ENR-2.2
+    page is a failure: its JSON is not written, the reason is printed and the
+    exit code is 1; the other outputs are still written.
     """
     args = parse_args(argv)
     try:
@@ -472,12 +515,16 @@ def cli(argv=None):
         return 2
     lars_failures = (result['lars']['failures']
                      if result['lars'] is not None else [])
+    matz_failures = (result['matz']['failures']
+                     if result['matz'] is not None else [])
     failed = (
         result['ad2_failures']
         or result['enr_failures']
         or result['fmc_failures']
         or lars_failures
+        or matz_failures
         or result['lars_error']
+        or result['matz_error']
         or result.get('vfr_error')
         or result.get('vrp_error')
         or result.get('obstacles_error')

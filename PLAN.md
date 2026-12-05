@@ -26,7 +26,8 @@ Fixtures are saved eAIP pages in tests/fixtures/. The human saves them; never fe
   1 Restricted) to `danger_skipped.json`, so only 225 records (177 Danger, 46 Restricted, 2 Prohibited) are exported.
 - Prestwick CTA 1-6 frequency is unverified: the chart rule predicts 129.455 over the eAIP 124.630 and
   `frequency_verified` is False (E8d/E8e).
-- E9 (MATZ/VRP sources) and E3b (wire AIRAC arithmetic) remain open.
+- E9 is resolved: MATZ is published in eAIP ENR 2.2 paragraph 2.4 and is exported by E60; VRPs come from the
+  NATS VRP CSV (see `docs/vfr-database-review.md`). E3b (wire AIRAC arithmetic) remains open.
 - caa-map follow-up (separate repo): omit the 259/413 ENR airspace records whose `frequency` is `''` (the chart prints
   nothing for ACC-first records; `frequency_eaip` keeps the eAIP pick); check blank `squawk` labels and the rotation-sign
   render at STN; dangerous-area rendering is now FT ALT/FL only (AGL/UNL/AUP are skipped, see above).
@@ -163,8 +164,11 @@ Follow-ups:
 Files: eaip/export.py, tests/test_export_danger_vors.py, tests/test_frequency_annotations.py.
 Done: the ENR-5.1 note (fixture line 16178) says idents starting `EGRnU` (n = one digit) apply to Unmanned Aircraft Systems only, "unless otherwise stated either in the remarks section or associated SI". 812 fixture records match `^EGR\dU` (659 `EGR<n>U<nnn><letter>`, 153 `EGR<n>U<nnn>`; 661 `2000 FT AGL`, 149 `FT ALT`, 2 `UNL`); no matching record says manned and no non-matching record says unmanned-only. `export_danger` skips them with reason `uas_only` before the UNL/AUP rule: danger 1035 -> 225, skipped 272 -> 1082 (`uas_only` 812, `As Per AUP / UUP` 227, `UNL` 43); the remaining danger limits are 166 `FT ALT` + 59 `FL`; suite 151/151, offline 151/151.
 
-### E9 [ ] Investigate MATZ and VRP sources
-Research only, no code: report where MATZ and VRPs are published and whether NATS eAIP has them.
+### E9 [x] Investigate MATZ and VRP sources
+Done: MATZ is published in the NATS eAIP at ENR 2.2 paragraph 2.4 (one table, 27 rows on the saved
+2026-11-26 page), not only in a separate military AIP. E60 parses it in `eaip/enr22.py` and exports
+`matz_raw.json`. VRPs come from the NATS VRP CSV (`EG_VRP_DS_AREA1_FULL_..._CSV.zip`) via `eaip/vfr.py`
+(`vrps.json`); the VFR database has no MATZ rows.
 
 ### E10 [x] Arc endpoints on the published vertices
 Files: eaip/airspace/boundary.py, tests/test_boundary.py.
