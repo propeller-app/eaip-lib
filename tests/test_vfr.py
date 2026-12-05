@@ -74,11 +74,17 @@ def rows_to_csv(rows):
     return buffer.getvalue()
 
 
+# Fixed entry timestamp so fixture bytes never depend on the clock.
+ZIP_DATE_TIME = (1980, 1, 1, 0, 0, 0)
+
+
 def make_zip(members):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
         for name, data in members:
-            archive.writestr(name, data)
+            info = zipfile.ZipInfo(name, date_time=ZIP_DATE_TIME)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(info, data)
     return buffer.getvalue()
 
 
@@ -174,6 +180,16 @@ class TemporaryCache(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = pathlib.Path(self._tmp.name)
+
+
+class TestZipFixtures(unittest.TestCase):
+    def test_fixture_zips_ignore_the_clock(self):
+        first = {'vrp': vrp_zip_bytes(), 'obstacles': obstacles_zip_bytes()}
+        with unittest.mock.patch('zipfile.time.localtime') as localtime:
+            localtime.return_value = (2001, 2, 3, 4, 5, 6, 5, 34, 0)
+            second = {'vrp': vrp_zip_bytes(),
+                      'obstacles': obstacles_zip_bytes()}
+        self.assertEqual(first, second)
 
 
 class TestDiscovery(unittest.TestCase):
