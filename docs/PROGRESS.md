@@ -229,3 +229,8 @@
 - Done: `eaip/fetch.py` adds ENR-2.2 URL/filename/page; new `eaip/enr22.py` parses one record per row and matches ICAO only by exact normalised name against exported airfields/VFR data. `scripts/export_all.py` writes optional `matz_raw.json` + `matz_failures.json`; limits stay as printed, Warton's `See Remark` core is kept as text with null stubs, and non-standard rows (Middle Wallop, Mildenhall, Warton) carry their remarks source.
 - Verify: full suite 435/435 OK. Live `--date 2026-11-26` into `/tmp/opencode/e60-out` gives 27 MATZ records, 0 failures, 17 rows with a null stub, 3 non-standard and 1 null ICAO (Ternhill); exit 1 is only ABERDEEN CTA 3 and the Woodvale VFR row as before. Saved page was placed at `.cache/eaip-lib/2026-11-26/EG-ENR-2.2.html`.
 - Next: caa-map can consume `matz_raw.json`. Its hand-made Wattisham limits are AGL and match the published ALT limits once the 283 ft elevation is subtracted; caa-map must do that conversion. Issues: none new.
+
+## 2026-12-05 (E60b)
+- Done: export_all tests now cover a missing and an unparseable ENR 2.2 page, asserting both `matz_raw.json` and `matz_failures.json` are removed while other output stays.
+- Done: only an exact normalised `See Remark` core stays accepted; extra text that is not a core pattern is kept as source text and recorded as a failure. Updated `match_icao` docstring to match its `id`/`icao` handling.
+- Verify: `test_enr22.py` 12/12 and `test_export_all.py` 10/10 OK (22 tests). Issues: none; no network used and nothing committed.

@@ -127,7 +127,7 @@ def _core(text: str, row: int, name: str, failures: list) -> dict:
             'upper_limit': _normalise(match.group('upper')),
             'lower_limit': _strip_see_remark(match.group('lower')),
         }
-    if _SEE_REMARK in text.lower():
+    if _normalise(text).lower() == _SEE_REMARK:
         # A non-standard shape (Warton) defers its dimensions to Remarks.
         return {
             'radius_nm': _normalise(text),
@@ -339,9 +339,9 @@ def match_icao(name: str,
     Return the ICAO code for an exact normalised name match, else ``None``.
 
     Only case and spacing are normalised. There is no fuzzy matching and no
-    alias table. Airfield records contribute ``id`` (the ICAO code used by
-    ``airfields.json``); VFR sites contribute ``icao``. A name with no code,
-    or with conflicting codes, returns ``None``.
+    alias table. Every matching record in ``airfields`` and ``vfr_sites``
+    contributes its non-empty ``id`` and ``icao`` values. A name with no
+    code, or with conflicting codes, returns ``None``.
     """
     target = _normalise_name(name)
     codes = set()

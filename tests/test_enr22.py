@@ -4,13 +4,18 @@ All page text here is invented; it mirrors the published table shape without
 copying any saved NATS page or its rows.
 """
 
+import contextlib
+import io
 import json
+import os
 import pathlib
 import tempfile
 import unittest
 
 from eaip.enr22 import match_icao, parse_enr22
-from eaip.export import export_matz, write_matz_file
+from eaip.export import (MATZ_FAILURES_FILE, MATZ_FILE, export_matz,
+                         write_matz_file)
+from scripts.export_all import cli
 
 
 HEADER = (
@@ -28,6 +33,9 @@ HEADER = (
 )
 NUMBERS = ('<tr>' + ''.join(f'<td>{n}</td>' for n in range(1, 9))
            + '</tr>')
+FIXTURES = pathlib.Path(__file__).parent / 'fixtures'
+ENR_FILES = ('EG-ENR-2.1.html', 'EG-ENR-4.1.html', 'EG-ENR-5.1.html')
+MATZ_PAGE = 'EG-ENR-2.2.html'
 
 
 def row(name, elevation, core, stub_1, stub_2, control, hours='—',
@@ -77,6 +85,11 @@ REMARK_ONLY = row(
     'See Remark', 'See Remark', 'See Remark',
     'Remark|REMARK RADAR|131.000|English',
     remarks='Non-standard MATZ with the following dimensions: a rectangle.')
+REMARK_EXTRA = row(
+    'Remark Extra<br/>510400N 0010400W', '500',
+    'See Remark or the Remarks column', 'See Remark', 'See Remark',
+    'Remark|REMARK RADAR|132.000|English',
+    remarks='Non-standard MATZ with dimensions in the Remarks column.')
 
 
 class TestParseEnr22(unittest.TestCase):
@@ -125,8 +138,9 @@ class TestParseEnr22(unittest.TestCase):
                          '1300FT ALT')
 
     def test_non_standard_geometry_keeps_source_text_and_null_stubs(self):
-        records, _ = parse_enr22(page([REMARK_ONLY]))
+        records, failures = parse_enr22(page([REMARK_ONLY]))
         record = records[0]
+        self.assertEqual(failures, [])
         self.assertTrue(record['non_standard'])
         self.assertEqual(record['non_standard_source'],
                          'Non-standard MATZ with the following dimensions: '
@@ -134,6 +148,18 @@ class TestParseEnr22(unittest.TestCase):
         self.assertEqual(record['radius_nm'], 'See Remark')
         self.assertIsNone(record['stub_1'])
         self.assertIsNone(record['stub_2'])
+
+    def test_core_see_remark_with_extra_text_is_a_failure(self):
+        records, failures = parse_enr22(page([REMARK_EXTRA]))
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]['radius_nm'],
+                         'See Remark or the Remarks column')
+        self.assertEqual(failures, [{
+            'row': 3,
+            'name': 'Remark Extra',
+            'reason': 'unparseable core radius/limits',
+            'source': 'See Remark or the Remarks column',
+        }])
 
     def test_wrong_cell_count_is_reported_not_dropped_silently(self):
         short = ('<tr><td><p>Short Row</p></td><td><p>100</p></td></tr>')
@@ -197,6 +223,55 @@ class TestExportMatz(unittest.TestCase):
         self.assertEqual(len(matz), 2)
         self.assertEqual(matz[0]['icao'], 'EGAA')
         self.assertEqual(failures_file, [])
+
+
+class TestExportAllMatz(unittest.TestCase):
+
+    def make_pages(self, directory, matz=None):
+        pages = pathlib.Path(directory)
+        for name in ENR_FILES:
+            os.symlink(FIXTURES / name, pages / name)
+        if matz is not None:
+            (pages / MATZ_PAGE).write_text(matz, encoding='utf-8')
+        return pages
+
+    def run_export(self, pages, out):
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            return cli(['--pages-dir', str(pages), '--out-dir', out])
+
+    def assert_stale_files_removed(self, out):
+        output = pathlib.Path(out)
+        self.assertFalse((output / MATZ_FILE).exists())
+        self.assertFalse((output / MATZ_FAILURES_FILE).exists())
+        self.assertEqual((output / 'keep.json').read_text(encoding='utf-8'),
+                         '{"keep": true}')
+
+    def test_stale_matz_files_removed_when_page_is_missing(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                tempfile.TemporaryDirectory() as out:
+            pages = self.make_pages(directory)
+            output = pathlib.Path(out)
+            (output / MATZ_FILE).write_text('stale', encoding='utf-8')
+            (output / MATZ_FAILURES_FILE).write_text(
+                'stale', encoding='utf-8')
+            (output / 'keep.json').write_text(
+                '{"keep": true}', encoding='utf-8')
+            self.assertEqual(self.run_export(pages, out), 0)
+            self.assert_stale_files_removed(out)
+
+    def test_stale_matz_files_removed_when_page_is_unparseable(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                tempfile.TemporaryDirectory() as out:
+            pages = self.make_pages(directory, '<html><body></body></html>')
+            output = pathlib.Path(out)
+            (output / MATZ_FILE).write_text('stale', encoding='utf-8')
+            (output / MATZ_FAILURES_FILE).write_text(
+                'stale', encoding='utf-8')
+            (output / 'keep.json').write_text(
+                '{"keep": true}', encoding='utf-8')
+            self.assertEqual(self.run_export(pages, out), 1)
+            self.assert_stale_files_removed(out)
 
 
 if __name__ == '__main__':
