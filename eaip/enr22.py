@@ -1,9 +1,15 @@
-"""Parse ENR 2.2 paragraph 2.4, MATZ participating aerodromes.
+"""Parse ENR 2.2 MATZ and military ATZ tables.
 
-The page prints one table: designation and mid-point of the longest runway,
-AD elevation, core radius/limits, two stubs, controlling unit and frequency,
-hours and remarks. Values are kept as printed; no geometry is invented and
-the stub headings are the printed ``°T to AD`` values.
+Paragraph 2.4 prints one table: designation and mid-point of the longest
+runway, AD elevation, core radius/limits, two stubs, controlling unit and
+frequency, hours and remarks. Values are kept as printed; no geometry is
+invented and the stub headings are the printed ``°T to AD`` values.
+
+The military ATZ table prints one row per zone: name and lateral limits
+(a circle, or a combination of arcs), vertical limits, class, unit, callsign,
+hours and remarks. A circle becomes a WGS84 decimal-degree centre and its
+published radius in nautical miles; a non-circular lateral limit keeps
+``centre`` null and the printed text in ``lateral_limits``.
 """
 
 import re
@@ -47,6 +53,31 @@ _STUB_RE = re.compile(
 _SEE_REMARK_RE = re.compile(r'\s*See\s+Remark\s*$', re.IGNORECASE)
 _FREQUENCY_RE = re.compile(r'\b\d{3}\.\d{3}\b')
 _NON_STANDARD_RE = re.compile(r'non-standard', re.IGNORECASE)
+
+MILITARY_ATZ_SOURCE = 'ENR 2.2 military ATZ'
+_MILITARY_COLUMNS = 5
+_MILITARY_HEADERS = (
+    ('Name',),
+    ('Unit Providing',),
+    ('Callsign',),
+    ('Channel/Frequency',),
+    ('Remarks',),
+)
+_MILITARY_CIRCLE_RE = re.compile(
+    r'A circle,\s*(?P<radius>\d+(?:\.\d+)?)\s*NM\s*radius,\s*'
+    r'centred at\s+(?P<lat>\d{6}(?:\.\d+)?[NS])\s+'
+    r'(?P<lng>\d{7}(?:\.\d+)?[EW])',
+    re.IGNORECASE)
+_MILITARY_ARC_RE = re.compile(
+    r'arc of a circle radius\s*(?P<radius>\d+(?:\.\d+)?)\s*NM',
+    re.IGNORECASE)
+_MILITARY_UPPER_RE = re.compile(
+    r'Upper limit:\s*(?P<value>.*?)\s*Lower limit:',
+    re.IGNORECASE | re.DOTALL)
+_MILITARY_LOWER_RE = re.compile(
+    r'Lower limit:\s*(?P<value>.*?)\s*(?:Minimum limit:|Class:|$)',
+    re.IGNORECASE | re.DOTALL)
+_MILITARY_CLASS_RE = re.compile(r'Class:\s*(?P<value>[A-Za-z])', re.IGNORECASE)
 
 
 def _normalise(text: str) -> str:
@@ -313,6 +344,228 @@ def parse_enr22(html: str) -> typing.Tuple[
             'non_standard': non_standard,
             'non_standard_source': remarks if non_standard else None,
         })
+
+    return records, failures
+
+
+def _military_text(cell) -> str:
+    """Cell text with one newline between printed paragraphs."""
+    paragraphs = [_text_with_breaks(paragraph)
+                  for paragraph in cell.find_all('p')]
+    paragraphs = [paragraph for paragraph in paragraphs if paragraph]
+    if paragraphs:
+        return '\n'.join(paragraphs)
+    return _text_with_breaks(cell)
+
+
+def _military_atz_table(soup: BeautifulSoup):
+    """The ENR 2.2 military ATZ ``table``."""
+    matches = []
+    for table in soup.find_all('table'):
+        rows = table.find_all('tr')
+        if not rows:
+            continue
+        header = rows[0].find_all(['th', 'td'], recursive=False)
+        if len(header) != _MILITARY_COLUMNS:
+            continue
+        labels = [_normalise(_text_with_breaks(cell)) for cell in header]
+        if ('Lateral limits' not in labels[0]
+                or 'Vertical limits' not in labels[0]):
+            continue
+        if all(any(label.startswith(prefix) for prefix in prefixes)
+               for label, prefixes in zip(labels, _MILITARY_HEADERS)):
+            matches.append(table)
+
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise ValueError(
+            f'ENR 2.2 military ATZ table is ambiguous: {len(matches)} matches')
+    raise ValueError('ENR 2.2 military ATZ table not found')
+
+
+def _military_lateral(
+        name: str, text: str, row: int, failures: list) -> typing.Tuple[
+            typing.Optional[dict], typing.Optional[typing.Union[int, float]],
+            typing.Optional[str]]:
+    """
+    The printed lateral limits as a centre and radius, or as source text.
+
+    A single ``A circle, ... radius, centred at ...`` row yields a WGS84
+    decimal-degree centre and the printed radius in nautical miles. A row
+    built from one or more arcs has no single centre: its radius is kept and
+    ``centre`` is ``None``, with the printed text returned for the record.
+    """
+    text = _normalise(text)
+    circle = _MILITARY_CIRCLE_RE.search(text)
+    if circle is not None:
+        try:
+            lat, lng = _parse_coordinate(
+                f'{circle.group("lat")} {circle.group("lng")}', label=name)
+        except ValueError as error:
+            failures.append(_failure(
+                row, name, f'unparseable centre coordinate: {error}', text))
+            return None, _number(circle.group('radius')), None
+        return ({'lat': lat, 'lng': lng},
+                _number(circle.group('radius')), None)
+
+    radii = {_number(value) for value in _MILITARY_ARC_RE.findall(text)}
+    if len(radii) == 1:
+        return None, radii.pop(), text
+
+    failures.append(_failure(
+        row, name, 'unparseable lateral limits', text))
+    return None, None, text
+
+
+def _military_limit(regex: typing.Pattern, name: str, text: str, row: int,
+                    failures: list, label: str) -> typing.Optional[str]:
+    """One printed vertical limit, or ``None`` when it cannot be read."""
+    match = regex.search(text)
+    if match is None:
+        failures.append(_failure(
+            row, name, f'unparseable {label}', text))
+        return None
+    return _normalise(match.group('value'))
+
+
+def _military_hours(cell, name: str, row: int,
+                    failures: list) -> typing.Optional[str]:
+    """The hours paragraph after the callsign and language paragraphs."""
+    paragraphs = [_normalise(_text_with_breaks(paragraph))
+                  for paragraph in cell.find_all('p')]
+    paragraphs = [paragraph for paragraph in paragraphs if paragraph]
+    if len(paragraphs) >= 3:
+        return paragraphs[2]
+    failures.append(_failure(
+        row, name, 'unparseable hours', _text_with_breaks(cell)))
+    return None
+
+
+def _military_remarks(cell) -> typing.Optional[str]:
+    """Remarks with printed sentence and paragraph breaks kept."""
+    text = _military_text(cell)
+    if not text or _normalise(text).lower() in _MISSING:
+        return None
+    return text
+
+
+def parse_military_atzs(
+        html: str, civil_atz_names: typing.Iterable[str] = ()
+) -> typing.Tuple[typing.List[dict], typing.List[dict]]:
+    """
+    Parse the ENR 2.2 military ATZ table.
+
+    One record is returned per printed ATZ row, in page order. Non-ATZ rows
+    in the same table (FRA and reduced-coordination areas) are ignored, as
+    are the header and the printed column-number row. Coordinates are WGS84
+    decimal degrees and ``radius_nm`` is the printed radius in nautical
+    miles (the page uses both 2.0 and 2.5 NM). Vertical limits stay as
+    printed (for example ``2032 FT ALT``); there is no AGL conversion.
+
+    A circular row has ``centre`` ``{'lat', 'lng'}``, ``radius_nm`` and no
+    ``lateral_limits``. A row whose lateral limit is printed as one or more
+    arcs has a null ``centre``, its printed radius and the printed sentence
+    in ``lateral_limits``; the shape is not guessed. A row that cannot be
+    read is kept when possible and reported in the failure list, which never
+    stops the remaining rows.
+
+    ``civil_atz_names`` is the list of names already exported from AD 2.17.
+    An exact case- and spacing-insensitive match is reported in the failure
+    list as a name collision; the military record stays in its own file.
+
+    :param html: The eAIP ENR 2.2 HTML document.
+    :param civil_atz_names: Civil ATZ names already exported from AD 2.17.
+    :return: ``(records, failures)``.
+    :raises ValueError: If the table or its five-column header is missing or
+        ambiguous.
+    """
+    soup = remove_noncurrent_amendments(
+        BeautifulSoup(html, 'html.parser'))
+    table = _military_atz_table(soup)
+    rows = table.find_all('tr')
+    if not rows:
+        raise ValueError('ENR 2.2 military ATZ table has no rows')
+
+    header = rows[0].find_all(['th', 'td'], recursive=False)
+    labels = [_normalise(_text_with_breaks(cell)) for cell in header]
+    for label, prefixes in zip(labels, _MILITARY_HEADERS):
+        if not any(label.startswith(prefix) for prefix in prefixes):
+            raise ValueError(
+                f'ENR 2.2 military ATZ header: expected '
+                f'{prefixes[0]!r}, found {label!r}')
+
+    civil = {_normalise_name(name) for name in civil_atz_names}
+    records = []
+    failures = []
+    for row_number, row in enumerate(rows, start=1):
+        cells = row.find_all(['td', 'th'], recursive=False)
+        if not cells:
+            continue
+        if all(cell.name == 'th' for cell in cells):
+            continue
+
+        texts = [_military_text(cell) for cell in cells]
+        normalised = [_normalise(text) for text in texts]
+        if all(re.fullmatch(r'\d', text) for text in normalised if text):
+            # The page prints a 1..5 column-number row under the header.
+            continue
+
+        lines = [line.strip() for line in texts[0].splitlines()
+                 if line.strip()]
+        name = _normalise(lines[0]) if lines else ''
+        if not name.upper().endswith(' ATZ'):
+            # FRA, reduced-coordination and other non-ATZ rows share the table.
+            continue
+
+        if len(cells) != _MILITARY_COLUMNS:
+            failures.append(_failure(
+                row_number, name,
+                f'expected {_MILITARY_COLUMNS} columns, found {len(cells)}',
+                ' | '.join(normalised)))
+            continue
+
+        try:
+            centre, radius, lateral_limits = _military_lateral(
+                name, texts[0], row_number, failures)
+            upper_limit = _military_limit(
+                _MILITARY_UPPER_RE, name, normalised[0], row_number,
+                failures, 'upper limit')
+            lower_limit = _military_limit(
+                _MILITARY_LOWER_RE, name, normalised[0], row_number,
+                failures, 'lower limit')
+            class_match = _MILITARY_CLASS_RE.search(normalised[0])
+            if class_match is None:
+                failures.append(_failure(
+                    row_number, name, 'unparseable class', normalised[0]))
+                class_ = None
+            else:
+                class_ = _normalise(class_match.group('value')).upper()
+            hours = _military_hours(cells[2], name, row_number, failures)
+        except Exception as error:  # noqa: BLE001 - keep the other rows
+            failures.append(_failure(
+                row_number, name, f'row failed to parse: {error}',
+                ' | '.join(normalised)))
+            continue
+
+        if _normalise_name(name) in civil:
+            failures.append(_failure(
+                row_number, name, 'name collision with civil ATZ', texts[0]))
+
+        record = {
+            'name': name,
+            'centre': centre,
+            'radius_nm': radius,
+            'upper_limit': upper_limit,
+            'lower_limit': lower_limit,
+            'class': class_,
+            'hours': hours,
+            'remarks': _military_remarks(cells[4]),
+            'source': MILITARY_ATZ_SOURCE,
+        }
+        if lateral_limits is not None:
+            record['lateral_limits'] = lateral_limits
+        records.append(record)
 
     return records, failures
 

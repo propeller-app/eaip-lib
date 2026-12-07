@@ -31,9 +31,11 @@ import sys
 from eaip import fetch, vfr
 from eaip.export import (FMC_FAILURES_FILE, FMC_FILE, LARS_FAILURES_FILE,
                          LARS_FILE, MATZ_FAILURES_FILE, MATZ_FILE,
+                         MILITARY_ATZ_FAILURES_FILE, MILITARY_ATZ_FILE,
                          write_airfields_file, write_airspace_files,
                          write_danger_vors_files, write_fmc_file,
-                         write_lars_file, write_matz_file)
+                         write_lars_file, write_matz_file,
+                         write_military_atzs_file)
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -249,6 +251,12 @@ def _discard_matz_files(out_dir):
         (pathlib.Path(out_dir) / filename).unlink(missing_ok=True)
 
 
+def _discard_military_atzs_files(out_dir):
+    """Remove ``military_atzs.json`` and its failures file if they exist."""
+    for filename in (MILITARY_ATZ_FILE, MILITARY_ATZ_FAILURES_FILE):
+        (pathlib.Path(out_dir) / filename).unlink(missing_ok=True)
+
+
 def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
                cache_root=None):
     """
@@ -264,15 +272,19 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     ``lars_failures.json`` are written. When it is absent or cannot be
     parsed, both are removed from the output directory, ``lars_error``
     records any parse reason, and the other exports still run. The optional
-    ENR-2.2 page works the same way for ``matz_raw.json`` and
-    ``matz_failures.json`` (``matz``, ``matz_error``).
+    ENR-2.2 page works the same way for ``matz_raw.json``,
+    ``matz_failures.json``, ``military_atzs.json`` and
+    ``military_atzs_failures.json`` (``matz``, ``matz_error``,
+    ``military_atzs``, ``military_atzs_error``).
 
     :return: ``{'airspaces': ..., 'airfields': [...], 'danger_vors': ...,
         'fmcs': [...], 'fmc_failures': [...], 'ad2_failures': [...],
         'enr_failures': [...], 'lars': {...} or None, 'lars_error': str or
         None, 'lars_page': str, 'matz': {...} or None, 'matz_error': str or
-        None, 'matz_page': str, 'pages_dir': str, 'ad2_pages_read': int,
-        'enr_sources': {...}, 'warnings': [...]}``, plus the ``--date`` VFR
+        None, 'matz_page': str, 'military_atzs': {...} or None,
+        'military_atzs_error': str or None, 'pages_dir': str,
+        'ad2_pages_read': int, 'enr_sources': {...}, 'warnings': [...]}``,
+        plus the ``--date`` VFR
         keys (``vfr_sites``, ``vrps``, ``obstacles`` and their
         failures/dates/errors).
     :raises FileNotFoundError: If the page directory or a required ENR page is
@@ -322,18 +334,33 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
                    if date is not None else {})
 
     matz_path = pathlib.Path(pages_dir) / MATZ_PAGE
+    matz_html = (matz_path.read_text(encoding='utf-8')
+                 if matz_path.is_file() else None)
     matz = None
     matz_error = None
-    if matz_path.is_file():
+    if matz_html is not None:
         try:
             matz = write_matz_file(
-                matz_path.read_text(encoding='utf-8'), str(out_dir),
+                matz_html, str(out_dir),
                 airfields=airfields,
                 vfr_sites=vfr_outputs.get('vfr_sites') or [])
         except ValueError as error:
             matz_error = str(error)
     if matz is None:
         _discard_matz_files(out_dir)
+
+    military_atzs = None
+    military_atzs_error = None
+    if matz_html is not None:
+        try:
+            military_atzs = write_military_atzs_file(
+                matz_html, str(out_dir),
+                civil_atz_names=[entry['name']
+                                 for entry in airspaces['atzs']])
+        except ValueError as error:
+            military_atzs_error = str(error)
+    if military_atzs is None:
+        _discard_military_atzs_files(out_dir)
 
     result = {
         'airspaces': airspaces,
@@ -349,6 +376,8 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         'matz': matz,
         'matz_error': matz_error,
         'matz_page': str(matz_path),
+        'military_atzs': military_atzs,
+        'military_atzs_error': military_atzs_error,
         'pages_dir': str(pages_dir),
         'ad2_pages_read': len(ad2_pages),
         'enr_sources': sources,
@@ -432,6 +461,23 @@ def main(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
             print(f'  skipped {failure["name"]} (row {failure["row"]}): '
                   f'{failure["reason"]}', file=sys.stderr)
 
+    military_atzs = result['military_atzs']
+    if military_atzs is None:
+        if result['military_atzs_error'] is not None:
+            print(f'{MILITARY_ATZ_FILE}: not written '
+                  f'({result["military_atzs_error"]})')
+        else:
+            print(f'{MILITARY_ATZ_FILE}: not written '
+                  f'(ENR-2.2 page missing: {result["matz_page"]})')
+    else:
+        print(f'{MILITARY_ATZ_FILE}: '
+              f'{len(military_atzs["military_atzs"])} entries')
+        print(f'{MILITARY_ATZ_FAILURES_FILE}: '
+              f'{len(military_atzs["failures"])} failures')
+        for failure in military_atzs['failures']:
+            print(f'  skipped {failure["name"]} (row {failure["row"]}): '
+                  f'{failure["reason"]}', file=sys.stderr)
+
     if date is not None:
         if result['vfr_error'] is not None:
             print(f'warning: vfr: {result["vfr_error"]}', file=sys.stderr)
@@ -502,7 +548,9 @@ def cli(argv=None):
     A missing ENR-1.6 or ENR-2.2 page is not a failure: its JSON is simply not
     written and the exit code is unchanged. An unparseable ENR-1.6 or ENR-2.2
     page is a failure: its JSON is not written, the reason is printed and the
-    exit code is 1; the other outputs are still written.
+    exit code is 1; the other outputs are still written. A military ATZ row
+    failure, or an exact name collision with a civil AD 2.17 ATZ, also returns
+    1 and is reported in ``military_atzs_failures.json``.
     """
     args = parse_args(argv)
     try:
@@ -517,14 +565,18 @@ def cli(argv=None):
                      if result['lars'] is not None else [])
     matz_failures = (result['matz']['failures']
                      if result['matz'] is not None else [])
+    military_atz_failures = (result['military_atzs']['failures']
+                             if result['military_atzs'] is not None else [])
     failed = (
         result['ad2_failures']
         or result['enr_failures']
         or result['fmc_failures']
         or lars_failures
         or matz_failures
+        or military_atz_failures
         or result['lars_error']
         or result['matz_error']
+        or result['military_atzs_error']
         or result.get('vfr_error')
         or result.get('vrp_error')
         or result.get('obstacles_error')

@@ -12,9 +12,11 @@ import pathlib
 import tempfile
 import unittest
 
-from eaip.enr22 import match_icao, parse_enr22
-from eaip.export import (MATZ_FAILURES_FILE, MATZ_FILE, export_matz,
-                         write_matz_file)
+from eaip.enr22 import (match_icao, parse_enr22, parse_military_atzs)
+from eaip.export import (MATZ_FAILURES_FILE, MATZ_FILE,
+                         MILITARY_ATZ_FAILURES_FILE, MILITARY_ATZ_FILE,
+                         export_matz, write_matz_file,
+                         write_military_atzs_file)
 from scripts.export_all import cli
 
 
@@ -36,6 +38,8 @@ NUMBERS = ('<tr>' + ''.join(f'<td>{n}</td>' for n in range(1, 9))
 FIXTURES = pathlib.Path(__file__).parent / 'fixtures'
 ENR_FILES = ('EG-ENR-2.1.html', 'EG-ENR-4.1.html', 'EG-ENR-5.1.html')
 MATZ_PAGE = 'EG-ENR-2.2.html'
+CACHE_PAGE = (pathlib.Path(__file__).resolve().parent.parent
+              / '.cache' / 'eaip-lib' / '2026-11-26' / MATZ_PAGE)
 
 
 def row(name, elevation, core, stub_1, stub_2, control, hours='—',
@@ -56,6 +60,45 @@ def page(rows):
         'MATZ Participating Aerodromes</h6>'
         '<table>' + HEADER + NUMBERS + ''.join(rows) + '</table>'
         '</div></div></body></html>'
+    )
+
+
+MILITARY_HEADER = (
+    '<tr>'
+    '<th><p>Name</p><p>Lateral limits</p><p>Vertical limits</p>'
+    '<p>Class of Airspace</p></th>'
+    '<th><p>Unit Providing Service</p></th>'
+    '<th><p>Callsign Language Hours of Service Conditions of Use</p></th>'
+    '<th><p>Channel/Frequency (MHz) Purpose</p></th>'
+    '<th><p>Remarks</p></th>'
+    '</tr>'
+)
+MILITARY_NUMBERS = ('<tr>' + ''.join(f'<td>{n}</td>' for n in range(1, 6))
+                    + '</tr>')
+
+
+def military_row(name, lateral, unit='Teston', callsign='TESTON APPROACH',
+                 frequency='123.450', hours='H24', remarks='—'):
+    return (
+        '<tr>'
+        f'<td><p>{name}</p><p>{lateral}</p>'
+        '<p>Upper limit: 2000 FT ALT</p>'
+        '<p>Lower limit: SFC</p>'
+        '<p>Minimum limit: -</p>'
+        '<p>Class: G</p></td>'
+        f'<td><p>{unit}</p></td>'
+        f'<td><p>{callsign}</p><p>English</p><p>{hours}</p></td>'
+        f'<td><p>{frequency}</p><p>ATC</p></td>'
+        f'<td><p>{remarks}</p></td>'
+        '</tr>'
+    )
+
+
+def military_page(rows):
+    return (
+        '<html><body><div id="ENR-2.2"><table>'
+        + MILITARY_HEADER + MILITARY_NUMBERS + ''.join(rows)
+        + '</table></div></body></html>'
     )
 
 
@@ -244,6 +287,8 @@ class TestExportAllMatz(unittest.TestCase):
         output = pathlib.Path(out)
         self.assertFalse((output / MATZ_FILE).exists())
         self.assertFalse((output / MATZ_FAILURES_FILE).exists())
+        self.assertFalse((output / MILITARY_ATZ_FILE).exists())
+        self.assertFalse((output / MILITARY_ATZ_FAILURES_FILE).exists())
         self.assertEqual((output / 'keep.json').read_text(encoding='utf-8'),
                          '{"keep": true}')
 
@@ -254,6 +299,9 @@ class TestExportAllMatz(unittest.TestCase):
             output = pathlib.Path(out)
             (output / MATZ_FILE).write_text('stale', encoding='utf-8')
             (output / MATZ_FAILURES_FILE).write_text(
+                'stale', encoding='utf-8')
+            (output / MILITARY_ATZ_FILE).write_text('stale', encoding='utf-8')
+            (output / MILITARY_ATZ_FAILURES_FILE).write_text(
                 'stale', encoding='utf-8')
             (output / 'keep.json').write_text(
                 '{"keep": true}', encoding='utf-8')
@@ -268,10 +316,196 @@ class TestExportAllMatz(unittest.TestCase):
             (output / MATZ_FILE).write_text('stale', encoding='utf-8')
             (output / MATZ_FAILURES_FILE).write_text(
                 'stale', encoding='utf-8')
+            (output / MILITARY_ATZ_FILE).write_text('stale', encoding='utf-8')
+            (output / MILITARY_ATZ_FAILURES_FILE).write_text(
+                'stale', encoding='utf-8')
             (output / 'keep.json').write_text(
                 '{"keep": true}', encoding='utf-8')
             self.assertEqual(self.run_export(pages, out), 1)
             self.assert_stale_files_removed(out)
+
+
+CIRCLE_2 = military_row(
+    'Teston ATZ',
+    'A circle, 2 NM radius, centred at 510000N 0010000W '
+    'on longest notified runway (01/19)')
+CIRCLE_25 = military_row(
+    'Teston North ATZ',
+    'A circle, 2.5 NM radius, centred at 510100N 0010100E')
+ARC_ROW = military_row(
+    'Teston West ATZ',
+    '510200N 0010200W thence clockwise by the arc of a circle '
+    'radius 2 NM centred on 510100N 0010100W to 510300N 0010200W')
+FRA_ROW = military_row(
+    'EGXX FRA (AS PART OF TEST)', '510000N 0010000W - 511000N 0010000W')
+BROKEN_ROW = military_row(
+    'Broken ATZ', 'A circle, two NM radius, centred at 510400N 0010400W')
+
+
+class TestParseMilitaryAtz(unittest.TestCase):
+
+    def test_one_record_per_atz_row_and_non_atz_rows_are_ignored(self):
+        records, failures = parse_military_atzs(
+            military_page([CIRCLE_2, FRA_ROW, CIRCLE_25, ARC_ROW]))
+        self.assertEqual(failures, [])
+        self.assertEqual([record['name'] for record in records],
+                         ['Teston ATZ', 'Teston North ATZ', 'Teston West ATZ'])
+        self.assertEqual([record['radius_nm'] for record in records],
+                         [2, 2.5, 2])
+        self.assertEqual(records[0]['source'], 'ENR 2.2 military ATZ')
+
+    def test_circle_centre_and_limits_are_published_values(self):
+        records, failures = parse_military_atzs(military_page([CIRCLE_25]))
+        record = records[0]
+        self.assertEqual(failures, [])
+        self.assertEqual(record['centre'],
+                         {'lat': 51.016666666666666,
+                          'lng': 1.0166666666666666})
+        self.assertEqual(record['upper_limit'], '2000 FT ALT')
+        self.assertEqual(record['lower_limit'], 'SFC')
+        self.assertEqual(record['class'], 'G')
+        self.assertEqual(record['hours'], 'H24')
+
+    def test_non_circular_lateral_limit_has_no_invented_centre(self):
+        records, failures = parse_military_atzs(military_page([ARC_ROW]))
+        self.assertEqual(failures, [])
+        self.assertIsNone(records[0]['centre'])
+        self.assertEqual(records[0]['radius_nm'], 2)
+        self.assertIn('arc of a circle', records[0]['lateral_limits'])
+
+    def test_remarks_keep_printed_sentence_breaks(self):
+        remarks = 'Elevation: 123 FT AMSL.<br/><br/>ATZ 2000 FT AAL.'
+        records, _ = parse_military_atzs(
+            military_page([military_row(
+                'Teston ATZ',
+                'A circle, 2 NM radius, centred at 510000N 0010000W',
+                remarks=remarks)]))
+        self.assertEqual(records[0]['remarks'],
+                         'Elevation: 123 FT AMSL.\n\nATZ 2000 FT AAL.')
+
+    def test_bad_row_is_reported_and_does_not_stop_the_rest(self):
+        records, failures = parse_military_atzs(
+            military_page([BROKEN_ROW, CIRCLE_2]))
+        self.assertEqual([record['name'] for record in records],
+                         ['Broken ATZ', 'Teston ATZ'])
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures[0]['name'], 'Broken ATZ')
+        self.assertIn('unparseable lateral limits', failures[0]['reason'])
+        self.assertIsNone(records[0]['radius_nm'])
+        self.assertIsNone(records[0]['centre'])
+
+    def test_civil_name_collision_is_reported(self):
+        _, failures = parse_military_atzs(
+            military_page([CIRCLE_2]), civil_atz_names=['teston  atz'])
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures[0]['name'], 'Teston ATZ')
+        self.assertEqual(failures[0]['reason'], 'name collision with civil ATZ')
+
+    def test_wrong_cell_count_is_reported_not_dropped_silently(self):
+        short = ('<tr><td><p>Short ATZ</p></td>'
+                 '<td><p>Teston</p></td></tr>')
+        records, failures = parse_military_atzs(
+            military_page([short, CIRCLE_2]))
+        self.assertEqual([record['name'] for record in records],
+                         ['Teston ATZ'])
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures[0]['name'], 'Short ATZ')
+        self.assertIn('expected 5 columns', failures[0]['reason'])
+
+    @unittest.skipUnless(CACHE_PAGE.is_file(),
+                         'cached ENR 2.2 page is not present')
+    def test_cached_page_has_the_36_military_atzs(self):
+        records, failures = parse_military_atzs(
+            CACHE_PAGE.read_text(encoding='utf-8'))
+        self.assertEqual(len(records), 36)
+        self.assertEqual(failures, [])
+        self.assertEqual(len({record['name'] for record in records}), 36)
+        self.assertEqual(
+            sum(1 for record in records if record['radius_nm'] == 2), 18)
+        self.assertEqual(
+            sum(1 for record in records if record['radius_nm'] == 2.5), 18)
+
+        by_name = {record['name']: record for record in records}
+        lakenheath = by_name['LAKENHEATH ATZ']
+        self.assertEqual(lakenheath['radius_nm'], 2.5)
+        self.assertAlmostEqual(lakenheath['centre']['lat'], 52.409444,
+                               places=6)
+        self.assertAlmostEqual(lakenheath['centre']['lng'], 0.561111,
+                               places=6)
+        mildenhall = by_name['MILDENHALL ATZ']
+        self.assertEqual(mildenhall['radius_nm'], 2.5)
+        self.assertAlmostEqual(mildenhall['centre']['lat'], 52.361944,
+                               places=6)
+        self.assertAlmostEqual(mildenhall['centre']['lng'], 0.486389,
+                               places=6)
+        barkston_heath = by_name['BARKSTON HEATH ATZ']
+        self.assertEqual(barkston_heath['radius_nm'], 2)
+
+        remarks = lakenheath['remarks']
+        self.assertIn('Elevation: 32 FT AMSL.', remarks)
+        self.assertIn('ATZ 2000 FT AAL.', remarks)
+        self.assertIn('Hours of applicability for Rule 11', remarks)
+        self.assertIn('\n', remarks)
+
+
+class TestExportMilitaryAtz(unittest.TestCase):
+
+    def test_writes_two_files_and_never_mixes_with_civil_atzs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = write_military_atzs_file(
+                military_page([CIRCLE_2, BROKEN_ROW]), directory)
+            output = pathlib.Path(directory)
+            military = json.loads(
+                (output / MILITARY_ATZ_FILE).read_text(encoding='utf-8'))
+            failures = json.loads(
+                (output / MILITARY_ATZ_FAILURES_FILE).read_text(
+                    encoding='utf-8'))
+            self.assertFalse((output / 'atzs.json').exists())
+        self.assertEqual(len(military), 2)
+        self.assertEqual(military[0]['source'], 'ENR 2.2 military ATZ')
+        self.assertEqual(result['military_atzs'], military)
+        self.assertEqual([failure['name'] for failure in failures],
+                         ['Broken ATZ'])
+
+
+class TestExportAllMilitaryAtz(unittest.TestCase):
+
+    def make_pages(self, directory, military):
+        pages = pathlib.Path(directory)
+        for name in ENR_FILES:
+            os.symlink(FIXTURES / name, pages / name)
+        os.symlink(FIXTURES / 'EG-AD-2.EGKR.html',
+                   pages / 'EG-AD-2.EGKR.html')
+        (pages / MATZ_PAGE).write_text(military, encoding='utf-8')
+        return pages
+
+    def test_military_file_is_separate_and_collision_is_reported(self):
+        redhill = military_row(
+            'REDHILL ATZ',
+            'A circle, 2.5 NM radius, centred at 511213N 0000819W')
+        with tempfile.TemporaryDirectory() as directory, \
+                tempfile.TemporaryDirectory() as out:
+            pages = self.make_pages(
+                directory, military_page([CIRCLE_2, redhill]))
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                code = cli(['--pages-dir', str(pages), '--out-dir', out])
+            output = pathlib.Path(out)
+            atzs = json.loads(
+                (output / 'atzs.json').read_text(encoding='utf-8'))
+            military = json.loads(
+                (output / MILITARY_ATZ_FILE).read_text(encoding='utf-8'))
+            failures = json.loads(
+                (output / MILITARY_ATZ_FAILURES_FILE).read_text(
+                    encoding='utf-8'))
+        self.assertEqual(code, 1)
+        self.assertEqual([entry['name'] for entry in atzs], ['REDHILL ATZ'])
+        self.assertEqual([entry['name'] for entry in military],
+                         ['Teston ATZ', 'REDHILL ATZ'])
+        self.assertEqual([failure['name'] for failure in failures],
+                         ['REDHILL ATZ'])
+        self.assertEqual(failures[0]['reason'],
+                         'name collision with civil ATZ')
 
 
 if __name__ == '__main__':

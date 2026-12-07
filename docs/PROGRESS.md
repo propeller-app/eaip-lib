@@ -234,3 +234,9 @@
 - Done: export_all tests now cover a missing and an unparseable ENR 2.2 page, asserting both `matz_raw.json` and `matz_failures.json` are removed while other output stays.
 - Done: only an exact normalised `See Remark` core stays accepted; extra text that is not a core pattern is kept as source text and recorded as a failure. Updated `match_icao` docstring to match its `id`/`icao` handling.
 - Verify: `test_enr22.py` 12/12 and `test_export_all.py` 10/10 OK (22 tests). Issues: none; no network used and nothing committed.
+
+## 2026-12-07 (E68a)
+- Done: `eaip/enr22.py` parses the ENR 2.2 military ATZ table (36 ATZ rows; 34 circles and 2 multi-arc rows with null centres); `eaip/export.py` and `scripts/export_all.py` write optional `military_atzs.json` + `military_atzs_failures.json`, separate from `atzs.json`. Exact civil-name collisions and row failures are reported; stale files are removed when ENR 2.2 is absent or unparseable.
+- Tests: 10 new tests in `tests/test_enr22.py`, including a guarded cached-page check (36 records, Lakenheath 2.5 NM at 52.409444/0.561111, Mildenhall 2.5 NM at 52.361944/0.486389, Barkston Heath 2.0 NM, remarks unchanged); full suite 449/449 OK (439 before).
+- Verify: cache-only `--date 2026-11-26` into `/tmp/opencode/e68a-out` gives 36 military ATZs, 0 military failures, 106 civil ATZs and no collisions; exit 1 only for the existing ABERDEEN CTA 3 and Woodvale VFR failures.
+- Issues: the page prints the table directly under `ENR-2.2`, not in the 2.4 subsection, so it is located by header text; Portsmouth/Fleetlands and Yeovilton are multi-arc shapes and keep `centre: null` plus printed `lateral_limits`. No network, no commit.

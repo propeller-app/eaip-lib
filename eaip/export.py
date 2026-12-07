@@ -10,7 +10,7 @@ from eaip.amendments import remove_noncurrent_amendments
 from eaip.airspace.boundary import (BoundaryError, parse_ad2_boundary,
                                     parse_boundaries)
 from eaip.enr21 import _text_with_breaks, parse_enr21
-from eaip.enr22 import match_icao, parse_enr22
+from eaip.enr22 import match_icao, parse_enr22, parse_military_atzs
 from eaip.enr41 import parse_enr41
 from eaip.enr51 import parse_enr51, parse_enr51_boundaries
 
@@ -24,6 +24,8 @@ LARS_FILE = 'lars.json'
 LARS_FAILURES_FILE = 'lars_failures.json'
 MATZ_FILE = 'matz_raw.json'
 MATZ_FAILURES_FILE = 'matz_failures.json'
+MILITARY_ATZ_FILE = 'military_atzs.json'
+MILITARY_ATZ_FAILURES_FILE = 'military_atzs_failures.json'
 _LARS_NUMBER = '4.1.6'
 _LARS_HEADERS = ('Unit', 'Position', 'Frequency', 'Service Radius',
                  'Availability')
@@ -2065,3 +2067,50 @@ def write_matz_file(html: str, out_dir: str,
                   encoding='utf-8') as handle:
             json.dump(value, handle, ensure_ascii=False, indent=1)
     return {'matz': records, 'failures': failures}
+
+
+def export_military_atzs(
+        html: str, civil_atz_names: typing.Iterable[str] = ()
+) -> typing.Tuple[typing.List[dict], typing.List[dict]]:
+    """
+    Parse the ENR 2.2 military ATZ table without mixing it into AD 2.17.
+
+    The returned records carry ``source`` ``'ENR 2.2 military ATZ'`` so that
+    caa-map can choose whether to draw them. A name that exactly matches an
+    already exported civil ATZ is reported in the failure list.
+
+    :param html: The eAIP ENR 2.2 HTML document.
+    :param civil_atz_names: Names already exported from AD 2.17.
+    :return: ``(records, failures)`` as from
+        :func:`eaip.enr22.parse_military_atzs`.
+    """
+    return parse_military_atzs(html, civil_atz_names)
+
+
+def write_military_atzs_file(
+        html: str, out_dir: str,
+        civil_atz_names: typing.Iterable[str] = ()
+) -> typing.Dict[str, list]:
+    """
+    Parse the ENR 2.2 military ATZ table and write two separate files.
+
+    ``military_atzs.json`` holds the records and
+    ``military_atzs_failures.json`` the row failures. Files use UTF-8 and
+    one-space indentation; the directory is created if needed. Row failures
+    are written, not raised. Nothing is added to ``atzs.json``.
+
+    :param html: The eAIP ENR 2.2 HTML document.
+    :param out_dir: Directory to write the files into.
+    :param civil_atz_names: Names already exported from AD 2.17, used only to
+        report exact name collisions.
+    :return: ``{'military_atzs': [...], 'failures': [...]}``.
+    :raises ValueError: If the table or its header is missing or ambiguous.
+    """
+    records, failures = export_military_atzs(html, civil_atz_names)
+    os.makedirs(out_dir, exist_ok=True)
+    for filename, value in ((MILITARY_ATZ_FILE, records),
+                            (MILITARY_ATZ_FAILURES_FILE, failures)):
+        with open(os.path.join(out_dir, filename), 'w',
+                  encoding='utf-8') as handle:
+            json.dump(value, handle, ensure_ascii=False, indent=1)
+    return {'military_atzs': records, 'failures': failures}
