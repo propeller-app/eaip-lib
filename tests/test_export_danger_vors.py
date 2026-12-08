@@ -15,8 +15,9 @@ ENR41 = pathlib.Path(__file__).parent / 'fixtures' / 'EG-ENR-4.1.html'
 
 DANGER_KEYS = {
     'name', 'upper_limit', 'lower_limit', 'ident', 'eaip_ident', 'boundary',
-    'section', 'approximate', 'exclusions', 'source',
+    'section', 'approximate', 'exclusions', 'source', 'markers',
 }
+MARKERS = ('suacs', 'suaais', 'preflight', 'si')
 UPPER_RE = re.compile(r'^(FL\d+|UNL|\d+ FT (ALT|AGL))$')
 VORS_KEYS = {
     'id', 'location', 'frequency', 'dme', 'rotation', 'name', 'type',
@@ -40,11 +41,12 @@ def _synthetic_vor(ident='XXX', declination=None, magnetic_variation=None):
     }
 
 
-def _synthetic_danger(upper='1000 FT ALT', lower='SFC'):
+def _synthetic_danger(upper='1000 FT ALT', lower='SFC', remarks=None):
     return {
         'ident': 'EGX001',
         'name': 'TEST',
         'section': 'Danger Area',
+        'remarks': remarks,
         'limits': {
             'upper': {'text': upper, 'value': None, 'uom': None,
                       'code': None, 'annotation': None},
@@ -95,6 +97,9 @@ class TestExportDanger(unittest.TestCase):
                            'Restricted Area'})
             self.assertIsInstance(entry['approximate'], bool)
             self.assertIsInstance(entry['exclusions'], list)
+            self.assertIsInstance(entry['markers'], list)
+            self.assertEqual(entry['markers'], [marker for marker in MARKERS
+                                                if marker in entry['markers']])
             self.assertEqual(entry['source'], 'ENR-5.1')
             self.assertTrue(entry['boundary'])
             for point in entry['boundary']:
@@ -188,6 +193,30 @@ class TestExportDanger(unittest.TestCase):
             if entry['eaip_ident'] != 'EGR160':
                 self.assertEqual(entry['exclusions'], [])
 
+    def test_markers_match_the_paper_check(self):
+        by_ident = {entry['eaip_ident']: entry
+                    for entry in self.exported['danger']}
+        self.assertEqual(by_ident['EGD124']['markers'],
+                         ['suacs', 'suaais', 'preflight', 'si'])
+        self.assertEqual(by_ident['EGD136']['markers'],
+                         ['suaais', 'preflight', 'si'])
+        self.assertEqual(by_ident['EGD201A']['markers'],
+                         ['suacs', 'suaais', 'preflight'])
+
+    def test_marker_counts(self):
+        self.assertEqual(
+            {marker: sum(1 for entry in self.exported['danger']
+                         if marker in entry['markers'])
+             for marker in MARKERS},
+            {'suacs': 79, 'suaais': 197, 'preflight': 145, 'si': 86})
+
+    def test_markers_can_be_empty(self):
+        # 29 exported areas have none of the four markers.
+        self.assertEqual(
+            sum(1 for entry in self.exported['danger']
+                if entry['markers'] == []),
+            29)
+
 
 class TestExportVors(unittest.TestCase):
 
@@ -264,6 +293,33 @@ class TestDangerVorsStrictness(unittest.TestCase):
         entry = result['vors'][0]
         self.assertEqual(entry['rotation'], -1.25)
         self.assertEqual(entry['rotation_source'], 'magnetic_variation')
+
+    def test_marker_wording_variants(self):
+        # Case and hyphen spelling are normalised; the printed wording uses
+        # the same four marker phrases.
+        record = _synthetic_danger(
+            remarks='Service: suacs: ... SUAAIS: ...\n'
+                    'Contact: Pre-Flight Information / Booking: ...\n'
+                    'SI 1981/1882.')
+        boundaries = {'EGX001': {'points': [{'lat': 1.0, 'lng': 2.0}],
+                                 'exclusions': [], 'approximate': False}}
+        entry = export_danger([record], boundaries)['danger'][0]
+        self.assertEqual(entry['markers'],
+                         ['suacs', 'suaais', 'preflight', 'si'])
+
+    def test_marker_near_misses_are_ignored(self):
+        # 3-digit-first SI references, legislation links and the unspecific
+        # "New SI issued" wording are not "SI yyyy/nnnn" lines. "Preflight"
+        # without the hyphen is likewise not the printed marker wording.
+        record = _synthetic_danger(
+            remarks='SI 907/2018. SI 276/2025 283/2025.\n'
+                    'SI: https://www.legislation.gov.uk/\n'
+                    'New SI issued on activation.\n'
+                    'Preflight information.')
+        boundaries = {'EGX001': {'points': [{'lat': 1.0, 'lng': 2.0}],
+                                 'exclusions': [], 'approximate': False}}
+        entry = export_danger([record], boundaries)['danger'][0]
+        self.assertEqual(entry['markers'], [])
 
     def test_unknown_danger_limit_raises(self):
         record = _synthetic_danger(upper='1000 FT BANANA')

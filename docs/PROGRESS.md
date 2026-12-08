@@ -251,3 +251,9 @@
 - Done: `export_danger` now exports upper limit `UNL` as `UNL`; AUP/UUP stays skipped and the `uas_only` rule still runs first. Tests were changed first and failed before the export change. Fixture has 45 UNL records (2 UAS), the cached page has 44 (2 UAS), so the cached danger.json has 42 UNL against 43 on the fixture.
 - Verify: full suite 453/453 OK. Cache-only `--date 2026-11-26` into `~/caa-map/trial-new/e79-out` gives 268 danger and 1039 skipped (`uas_only` 812, `As Per AUP / UUP` 227, no UNL); `e68a-out` hashes unchanged. Exit 1 only for the existing ENR boundary and VFR failures.
 - Issues: no E79 entry in PLAN.md to tick; caa-map's `danger_upper_limit_label` still raises ValueError on UNL. No network, no commit.
+
+## 2026-12-08 (E83)
+- Done: `export_danger` now adds `markers`, a list in the fixed order `suacs`, `suaais`, `preflight`, `si`, derived from each ENR-5.1 record's remarks (`Pre-flight information`, `SI yyyy/nnnn`); empty when none. Tests were added first and failed before the export change.
+- Verify: full suite 458/458 OK. Cache-only `--date 2026-11-26` into `~/caa-map/trial-new/e83-out` gives 268 danger records with marker counts suacs 79, suaais 197, preflight 145, si 86 and 29 empty; paper check D124 all four, D136 suaais/preflight/si, D201A suacs/suaais/preflight all match.
+- Near-misses: 3-digit-first refs (`SI 907/2018`, `SI 265/2025`, `SI 276/2025 283/2025`), legislation links (`SI: https://...`) and `New SI issued on activation.` are not counted as `si`; no pre-flight wording variants occur.
+- Issues: no E83 entry in PLAN.md to tick. No network, no commit.

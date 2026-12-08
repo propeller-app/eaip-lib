@@ -1627,6 +1627,27 @@ _DANGER_LOWER_RE = re.compile(
 # Aircraft Systems only. caa-map draws a manned VFR chart, so these records
 # are skipped before the UNL/AUP test.
 _UAS_ONLY_RE = re.compile(r'^EGR\dU')
+# ENR-5.1 remarks markers, in the order caa-map prints them. Each is the
+# printed wording: SUACS/SUAAIS tokens, "Pre-flight information" and an
+# "SI yyyy/nnnn" statutory-instrument reference. Matching is case-insensitive
+# but deliberately does not accept 3-digit-first SI refs, legislation links or
+# the unspecific "New SI issued" wording.
+_DANGER_MARKERS = (
+    ('suacs', re.compile(r'\bSUACS\b', re.IGNORECASE)),
+    ('suaais', re.compile(r'\bSUAAIS\b', re.IGNORECASE)),
+    ('preflight', re.compile(r'\bPre-flight information\b', re.IGNORECASE)),
+    ('si', re.compile(r'\bSI \d{4}/\d+\b', re.IGNORECASE)),
+)
+
+
+def _danger_markers(remarks: typing.Optional[str]) -> typing.List[str]:
+    """
+    Marker names present in an ENR-5.1 record's remarks, in print order.
+    """
+    if not remarks:
+        return []
+    return [name for name, pattern in _DANGER_MARKERS
+            if pattern.search(remarks)]
 
 
 def _danger_text(text: typing.Optional[str]) -> str:
@@ -1659,12 +1680,14 @@ def export_danger(
 
     Entry keys are always ``name``, ``upper_limit``, ``lower_limit``,
     ``ident``, ``eaip_ident``, ``boundary``, ``section``, ``approximate``,
-    ``exclusions`` and ``source``. ``ident`` is the label form with the leading
-    ``EG`` removed (``EGD044`` -> ``D044``) and ``eaip_ident`` is the printed
-    ident. Limits are as printed (``FL 195`` -> ``FL195``); boundary points
-    are WGS84 decimal degrees and the ring is closed (first equals last). A
-    record missing from ``boundaries`` is reported in ``skipped``, not
-    raised.
+    ``exclusions``, ``source`` and ``markers``. ``ident`` is the label form
+    with the leading ``EG`` removed (``EGD044`` -> ``D044``) and
+    ``eaip_ident`` is the printed ident. Limits are as printed (``FL 195`` ->
+    ``FL195``); boundary points are WGS84 decimal degrees and the ring is
+    closed (first equals last). A record missing from ``boundaries`` is
+    reported in ``skipped``, not raised. ``markers`` lists the remarks markers
+    present, in the fixed order ``suacs``, ``suaais``, ``preflight``, ``si``;
+    absent markers are omitted and the list is empty when none is printed.
 
     :param records: Records from :func:`eaip.enr51.parse_enr51`.
     :param boundaries: The parsed mapping from
@@ -1738,6 +1761,7 @@ def export_danger(
             'approximate': bool(parsed.get('approximate')),
             'exclusions': list(parsed.get('exclusions') or []),
             'source': 'ENR-5.1',
+            'markers': _danger_markers(record.get('remarks')),
         })
 
     labels = [entry['ident'] for entry in result['danger']]
