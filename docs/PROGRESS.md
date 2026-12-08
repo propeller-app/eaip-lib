@@ -257,3 +257,9 @@
 - Verify: full suite 458/458 OK. Cache-only `--date 2026-11-26` into `~/caa-map/trial-new/e83-out` gives 268 danger records with marker counts suacs 79, suaais 197, preflight 145, si 86 and 29 empty; paper check D124 all four, D136 suaais/preflight/si, D201A suacs/suaais/preflight all match.
 - Near-misses: 3-digit-first refs (`SI 907/2018`, `SI 265/2025`, `SI 276/2025 283/2025`), legislation links (`SI: https://...`) and `New SI issued on activation.` are not counted as `si`; no pre-flight wording variants occur.
 - Issues: no E83 entry in PLAN.md to tick. No network, no commit.
+
+## 2026-12-08 (E86)
+- Done: new `eaip/enr55.py` parses ENR 5.5 into 380 raw records, infers all 12 activity types from the designation, and derives winch/aerotow, winch ceiling, site elevation and VFR ID. `eaip/export.py` writes `aerial_sites.json` plus `aerial_sites_failures.json`; `scripts/export_all.py` treats ENR-5.5 as optional and removes stale aerial files when the page is absent.
+- Tests: 24 new tests (22 in `test_enr55.py`, 2 in `test_export_all.py`) use invented HTML only and were written before the code; full suite 482/482 OK.
+- Verify: the real 2026-11-26 cache matches every e81 acceptance line (380 records/unique row_ids, type counts, 297 point + 83 circle, upper 188 `-` / 162 FT AGL / 3 FT ALT / 27 FL, lower 191 SFC / 189 `-`, 70 winch rows, Upavon 3000 FT AGL, duplicate names kept). Cache export to `~/caa-map/trial-new/e86-out` gives 380 sites and 0 failures; exit 1 is only the pre-existing ABERDEEN CTA 3 and Woodvale VFR failures.
+- Issues: no E86 entry in PLAN.md to tick. No network, no commit.

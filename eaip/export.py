@@ -13,6 +13,7 @@ from eaip.enr21 import _text_with_breaks, parse_enr21
 from eaip.enr22 import match_icao, parse_enr22, parse_military_atzs
 from eaip.enr41 import parse_enr41
 from eaip.enr51 import parse_enr51, parse_enr51_boundaries
+from eaip.enr55 import parse_enr55, parse_enr55_geometry, parse_enr55_types
 
 
 _SOURCE = 'ENR-2.1'
@@ -26,6 +27,8 @@ MATZ_FILE = 'matz_raw.json'
 MATZ_FAILURES_FILE = 'matz_failures.json'
 MILITARY_ATZ_FILE = 'military_atzs.json'
 MILITARY_ATZ_FAILURES_FILE = 'military_atzs_failures.json'
+AERIAL_SITES_FILE = 'aerial_sites.json'
+AERIAL_SITES_FAILURES_FILE = 'aerial_sites_failures.json'
 _LARS_NUMBER = '4.1.6'
 _LARS_HEADERS = ('Unit', 'Position', 'Frequency', 'Service Radius',
                  'Availability')
@@ -1876,6 +1879,120 @@ def write_danger_vors_files(enr51_html: str, enr41_html: str,
                   encoding='utf-8') as handle:
             json.dump(value, handle, ensure_ascii=False, indent=1)
     return {'danger': danger, 'vors': vors}
+
+
+def _aerial_limit(limit: typing.Optional[typing.Mapping[str, typing.Any]]
+                  ) -> dict:
+    """
+    One vertical limit in the aerial_sites.json shape.
+
+    ``value``, ``uom`` and ``code`` stay exactly as tagged; ``text`` is the
+    printed limit. A missing paragraph gives nulls and an empty text.
+    """
+    if limit is None:
+        return {'value': None, 'uom': None, 'code': None, 'text': ''}
+    return {
+        'value': limit.get('value'),
+        'uom': limit.get('uom'),
+        'code': limit.get('code'),
+        'text': limit.get('text') or '',
+    }
+
+
+def export_aerial_sites(
+        records: typing.Iterable[typing.Mapping[str, typing.Any]],
+        source: str = 'ENR-5.5',
+) -> typing.Tuple[typing.List[dict], typing.List[dict]]:
+    """
+    Export ENR-5.5 records in caa-map's aerial_sites.json shape.
+
+    Every activity type is exported; the renderer decides what to draw. A
+    record whose designation matches no known activity type, or whose
+    geometry cannot be parsed, is returned as a failure instead of being
+    silently dropped. Duplicate names are kept as separate records.
+
+    :param records: Records from :func:`eaip.enr55.parse_enr55`.
+    :param source: Value for each record's ``source`` field.
+    :return: ``(sites, failures)`` in document order. A site has ``row_id``,
+        ``name``, ``activity_type``, ``geometry``, ``upper_limit``,
+        ``lower_limit``, ``operator``, ``remarks``, ``activity_times``,
+        ``winch``, ``aerotow``, ``winch_max_altitude_ft_agl``,
+        ``site_elevation_ft``, ``vfr_id`` and ``source``. Coordinates are
+        WGS84 decimal degrees, ``radius_nm`` nautical miles and altitudes
+        feet with the printed reference code (``code``). A failure has
+        ``row_id``, ``name`` and ``reason``.
+    """
+    sites = []
+    failures = []
+    for record in parse_enr55_types(records):
+        if record['activity_type'] is None:
+            failures.append({
+                'row_id': record.get('row_id'),
+                'name': record['name'],
+                'reason': 'unknown activity type',
+            })
+            continue
+
+        try:
+            geometry = parse_enr55_geometry(record)
+        except (BoundaryError, ValueError, KeyError) as error:
+            failures.append({
+                'row_id': record.get('row_id'),
+                'name': record['name'],
+                'reason': f'geometry failed to parse: {error}',
+            })
+            continue
+
+        limits = record.get('limits') or {}
+        sites.append({
+            'row_id': record.get('row_id'),
+            'name': record['name'],
+            'activity_type': record['activity_type'],
+            'geometry': geometry,
+            'upper_limit': _aerial_limit(limits.get('upper')),
+            'lower_limit': _aerial_limit(limits.get('lower')),
+            'operator': record.get('operator'),
+            'remarks': record.get('remarks'),
+            'activity_times': list(record.get('activity_times') or []),
+            'winch': record['winch'],
+            'aerotow': record['aerotow'],
+            'winch_max_altitude_ft_agl': record['winch_max_altitude_ft_agl'],
+            'site_elevation_ft': record['site_elevation_ft'],
+            'vfr_id': record['vfr_id'],
+            'source': source,
+        })
+
+    return sites, failures
+
+
+def write_aerial_sites_file(
+        html: str,
+        out_dir: str,
+        source: str = 'ENR-5.5',
+) -> typing.Dict[str, list]:
+    """
+    Parse ENR-5.5 and write ``aerial_sites.json`` plus its failures sidecar.
+
+    Files use UTF-8 and one-space indentation; the directory is created if
+    needed. Row and geometry failures are written, not raised.
+
+    :param html: The eAIP ENR-5.5 HTML document.
+    :param out_dir: Directory to write the files into.
+    :param source: Value for each record's ``source`` field.
+    :return: ``{'aerial_sites': [...], 'failures': [...]}`` as from
+        :func:`export_aerial_sites`, with parse failures included in
+        ``failures``.
+    """
+    records, parse_failures = parse_enr55(html)
+    sites, export_failures = export_aerial_sites(records, source=source)
+    failures = parse_failures + export_failures
+    os.makedirs(out_dir, exist_ok=True)
+    for filename, value in ((AERIAL_SITES_FILE, sites),
+                            (AERIAL_SITES_FAILURES_FILE, failures)):
+        with open(os.path.join(out_dir, filename), 'w',
+                  encoding='utf-8') as handle:
+            json.dump(value, handle, ensure_ascii=False, indent=1)
+    return {'aerial_sites': sites, 'failures': failures}
 
 
 def _lars_section(soup: BeautifulSoup):
