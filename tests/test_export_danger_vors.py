@@ -17,7 +17,7 @@ DANGER_KEYS = {
     'name', 'upper_limit', 'lower_limit', 'ident', 'eaip_ident', 'boundary',
     'section', 'approximate', 'exclusions', 'source',
 }
-UPPER_RE = re.compile(r'^(FL\d+|\d+ FT (ALT|AGL))$')
+UPPER_RE = re.compile(r'^(FL\d+|UNL|\d+ FT (ALT|AGL))$')
 VORS_KEYS = {
     'id', 'location', 'frequency', 'dme', 'rotation', 'name', 'type',
     'source', 'rotation_source',
@@ -65,20 +65,21 @@ class TestExportDanger(unittest.TestCase):
         cls.exported = export_danger(cls.records, cls.boundaries)
 
     def test_counts(self):
-        # 1307 records = 225 exported + 1082 skipped.
+        # 1307 records = 268 exported + 1039 skipped.
         # EGR<n>U records are unmanned-only (fixture line 16178): 812 skipped
         # as "uas_only", including 2 whose upper limit is UNL.
-        # Exported upper forms: ALT 166 + FL 59 = 225.
-        # Other skipped reasons: "As Per AUP / UUP" 227 + "UNL" 43 = 270.
+        # Exported upper forms: ALT 166 + FL 59 + UNL 43 = 268.
+        # Skipped reason remaining: "As Per AUP / UUP" 227. No record is
+        # skipped for UNL any more.
         self.assertEqual(len(self.records), 1307)
         self.assertEqual(self.failed, [])
-        self.assertEqual(len(self.exported['danger']), 225)
-        self.assertEqual(len(self.exported['skipped']), 1082)
+        self.assertEqual(len(self.exported['danger']), 268)
+        self.assertEqual(len(self.exported['skipped']), 1039)
         self.assertEqual(
             {reason: sum(1 for entry in self.exported['skipped']
                          if entry['reason'] == reason)
              for reason in ('uas_only', 'As Per AUP / UUP', 'UNL')},
-            {'uas_only': 812, 'As Per AUP / UUP': 227, 'UNL': 43})
+            {'uas_only': 812, 'As Per AUP / UUP': 227, 'UNL': 0})
 
     def test_entry_shape(self):
         for entry in self.exported['danger']:
@@ -104,12 +105,13 @@ class TestExportDanger(unittest.TestCase):
         idents = [entry['ident'] for entry in self.exported['danger']]
         self.assertEqual(len(idents), len(set(idents)))
 
-    def test_every_exported_upper_has_a_digit_for_the_renderer(self):
-        # georeference.py:884 does re.findall(r'(\d+)', upper_limit)[0].
+    def test_every_exported_upper_is_a_known_form(self):
+        # UNL is exported as printed; the renderer must handle it without
+        # expecting a digit in every label.
         for entry in self.exported['danger']:
-            self.assertTrue(re.findall(r'(\d+)', entry['upper_limit']),
-                            entry['upper_limit'])
             self.assertRegex(entry['upper_limit'], UPPER_RE)
+        self.assertTrue(any(entry['upper_limit'] == 'UNL'
+                            for entry in self.exported['danger']))
 
     def test_uas_only_records_are_skipped_before_unl(self):
         # Fixture line 16178: idents starting EGR<n>U (n = one digit) apply to
@@ -141,15 +143,15 @@ class TestExportDanger(unittest.TestCase):
                           if entry['section'] == section)
              for section in ('Danger Area', 'Prohibited Area',
                              'Restricted Area')},
-            {'Danger Area': 177, 'Prohibited Area': 2,
-             'Restricted Area': 46})
-        # Every non-UAS record with a numeric upper limit is still exported.
+            {'Danger Area': 219, 'Prohibited Area': 2,
+             'Restricted Area': 47})
+        # All non-UAS records with a numeric upper limit or UNL are exported.
         expected = {
             record['ident'] for record in self.records
             if not re.match(r'^EGR\dU', record['ident'])
-            and re.search(
-                r'\d',
-                (record['limits'].get('upper') or {}).get('text') or '')}
+            and ((upper := ((record['limits'].get('upper') or {})
+                            .get('text') or '')) == 'UNL'
+                 or re.search(r'\d', upper) is not None)}
         self.assertEqual(set(by_ident), expected)
 
     def test_approximate_records_are_flagged(self):
@@ -173,16 +175,18 @@ class TestExportDanger(unittest.TestCase):
         self.assertEqual(by_ident['EGD064A']['upper_limit'], 'FL660')
         # EGD005A is a strict circle: 121-point closed ring.
         self.assertEqual(len(by_ident['EGD005A']['boundary']), 121)
-        # EGR160's upper limit is UNL, so the fixed rule skips it; its River
-        # Thames exclusion is therefore checked on the parsed boundary, not in
-        # danger.json. No exported record has an exclusion.
-        self.assertNotIn('EGR160', by_ident)
-        self.assertIn('EGR160',
-                      [entry['ident'] for entry in self.exported['skipped']])
+        # UNL is exported as printed; EGR160's River Thames exclusion stays on
+        # the parsed boundary but no exported record carries an exclusion.
+        self.assertEqual(by_ident['EGR160']['upper_limit'], 'UNL')
+        self.assertEqual(by_ident['EGR160']['lower_limit'], 'SFC')
+        self.assertEqual(by_ident['EGD124']['upper_limit'], 'UNL')
         self.assertTrue(any('River Thames' in phrase
                             for phrase in self.boundaries['EGR160']['exclusions']))
+        self.assertTrue(any('River Thames' in phrase
+                            for phrase in by_ident['EGR160']['exclusions']))
         for entry in self.exported['danger']:
-            self.assertEqual(entry['exclusions'], [])
+            if entry['eaip_ident'] != 'EGR160':
+                self.assertEqual(entry['exclusions'], [])
 
 
 class TestExportVors(unittest.TestCase):
@@ -273,6 +277,20 @@ class TestDangerVorsStrictness(unittest.TestCase):
         entry = export_danger([record], boundaries)['danger'][0]
         self.assertEqual(entry['lower_limit'], '')
 
+    def test_synthetic_unl_is_exported(self):
+        record = _synthetic_danger(upper='UNL')
+        boundaries = {'EGX001': {'points': [{'lat': 1.0, 'lng': 2.0}],
+                                 'exclusions': [], 'approximate': False}}
+        result = export_danger([record], boundaries)
+        self.assertEqual(result['skipped'], [])
+        self.assertEqual(result['danger'][0]['upper_limit'], 'UNL')
+
+    def test_synthetic_aup_is_skipped(self):
+        record = _synthetic_danger(upper='As Per AUP / UUP')
+        result = export_danger([record], {})
+        self.assertEqual(result['danger'], [])
+        self.assertEqual(result['skipped'][0]['reason'], 'As Per AUP / UUP')
+
 
 class TestWriteFiles(unittest.TestCase):
 
@@ -287,7 +305,7 @@ class TestWriteFiles(unittest.TestCase):
                 'vors.json': result['vors']['vors'],
                 'vors_skipped.json': result['vors']['skipped'],
             }
-            self.assertEqual(len(expected['danger.json']), 225)
+            self.assertEqual(len(expected['danger.json']), 268)
             self.assertEqual(len(expected['vors.json']), 21)
             for filename, value in expected.items():
                 with open(pathlib.Path(directory) / filename,

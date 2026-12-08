@@ -1620,7 +1620,7 @@ def write_airspace_files(
 # the rose image, not something caa-map's code states.
 ROSE_ROTATION_SIGN = -1
 
-_DANGER_UPPER_RE = re.compile(r'^(FL\d+|\d+ FT (?:ALT|AGL))$')
+_DANGER_UPPER_RE = re.compile(r'^(FL\d+|UNL|\d+ FT (?:ALT|AGL))$')
 _DANGER_LOWER_RE = re.compile(
     r'^(FL\d+|\d+ FT (?:ALT|AGL)|SFC|As Per AUP / UUP)?$')
 # ENR-5.1 note: idents starting "EGRnU" (n = one digit) apply to Unmanned
@@ -1651,10 +1651,9 @@ def export_danger(
 
     Records whose ident starts ``EGR<n>U`` (``n`` = one digit) are
     unmanned-aircraft-only per the ENR-5.1 note and go to ``skipped`` with
-    reason ``uas_only``, checked before the UNL/AUP rule. Only the remaining
-    records whose printed upper limit contains a digit are exported, so the
-    renderer's ``re.findall(r'(\\d+)', upper_limit)[0]`` cannot raise.
-    ``UNL`` and ``As Per AUP / UUP`` records go to ``skipped`` with the
+    reason ``uas_only``, checked before the UNL/AUP rule. The remaining
+    records are exported when the printed upper limit is ``UNL`` or contains
+    a digit. ``As Per AUP / UUP`` upper limits go to ``skipped`` with the
     printed text as the reason. Lower limits may be ``SFC``, ``FL n``,
     ``n FT ALT/AGL``, ``As Per AUP / UUP`` or absent (exported as ``''``).
 
@@ -1696,12 +1695,13 @@ def export_danger(
             })
             continue
 
-        if re.search(r'\d', upper_text) is None:
+        upper = _danger_text(upper_text)
+        if upper != 'UNL' and re.search(r'\d', upper) is None:
             result['skipped'].append({
                 'ident': ident,
                 'name': name,
                 'section': section,
-                'reason': upper_text or 'missing upper limit',
+                'reason': upper or 'missing upper limit',
             })
             continue
 
@@ -1709,7 +1709,6 @@ def export_danger(
             raise ValueError(f'{ident!r}: ident does not start with EG')
         label_ident = ident[2:]
 
-        upper = _danger_text(upper_text)
         lower_limit = limits.get('lower')
         lower = _danger_text(
             None if lower_limit is None else lower_limit.get('text'))

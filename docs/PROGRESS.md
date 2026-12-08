@@ -240,3 +240,14 @@
 - Tests: 10 new tests in `tests/test_enr22.py`, including a guarded cached-page check (36 records, Lakenheath 2.5 NM at 52.409444/0.561111, Mildenhall 2.5 NM at 52.361944/0.486389, Barkston Heath 2.0 NM, remarks unchanged); full suite 449/449 OK (439 before).
 - Verify: cache-only `--date 2026-11-26` into `/tmp/opencode/e68a-out` gives 36 military ATZs, 0 military failures, 106 civil ATZs and no collisions; exit 1 only for the existing ABERDEEN CTA 3 and Woodvale VFR failures.
 - Issues: the page prints the table directly under `ENR-2.2`, not in the 2.4 subsection, so it is located by header text; Portsmouth/Fleetlands and Yeovilton are multi-arc shapes and keep `centre: null` plus printed `lateral_limits`. No network, no commit.
+
+## 2026-12-08 (E76)
+- Done: `eaip/fetch.py` adds ENR-5.2, ENR-5.3, ENR-5.5 and ENR-5.6 to `ENR_PAGES`, with URLs, filenames and the existing page-validity check; no parsing. Tests were added/updated first and failed before the change.
+- Verify: the cache-only `--date 2026-11-26` export from `.cache/eaip-lib` (which lacks the new pages) still runs and is byte-identical to the run before the change, excluding `obstacles-meta.json`; exit 1 only for the pre-existing ENR boundary and VFR failures.
+- Fetch missing: `PYTHONPATH=. uv run python scripts/fetch_eaip.py --date 2026-11-26 --pages enr` (cached pages are skipped, so only the four new pages are requested). Full suite 451/451 OK.
+- Issues: no E76 entry in PLAN.md to tick; no network and nothing committed.
+
+## 2026-12-08 (E79)
+- Done: `export_danger` now exports upper limit `UNL` as `UNL`; AUP/UUP stays skipped and the `uas_only` rule still runs first. Tests were changed first and failed before the export change. Fixture has 45 UNL records (2 UAS), the cached page has 44 (2 UAS), so the cached danger.json has 42 UNL against 43 on the fixture.
+- Verify: full suite 453/453 OK. Cache-only `--date 2026-11-26` into `~/caa-map/trial-new/e79-out` gives 268 danger and 1039 skipped (`uas_only` 812, `As Per AUP / UUP` 227, no UNL); `e68a-out` hashes unchanged. Exit 1 only for the existing ENR boundary and VFR failures.
+- Issues: no E79 entry in PLAN.md to tick; caa-map's `danger_upper_limit_label` still raises ValueError on UNL. No network, no commit.
