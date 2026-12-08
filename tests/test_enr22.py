@@ -365,6 +365,31 @@ class TestParseMilitaryAtz(unittest.TestCase):
         self.assertEqual(record['lower_limit'], 'SFC')
         self.assertEqual(record['class'], 'G')
         self.assertEqual(record['hours'], 'H24')
+        self.assertEqual(record['unit'], 'Teston')
+        self.assertEqual(record['callsign'], 'TESTON APPROACH')
+        self.assertEqual(record['frequency'], ['123.450'])
+
+    def test_service_columns_keep_empty_and_multiple_values(self):
+        empty = military_row(
+            'Empty Service ATZ',
+            'A circle, 2 NM radius, centred at 510000N 0010000W',
+            unit='', callsign='', frequency='—')
+        several = military_row(
+            'Several Service ATZ',
+            'A circle, 2 NM radius, centred at 510000N 0010000W',
+            unit='Teston<br/>Teston Operations',
+            callsign='TESTON APPROACH<br/>TESTON TOWER',
+            frequency='123.450<br/>123.455')
+
+        records, failures = parse_military_atzs(
+            military_page([empty, several]))
+        self.assertEqual(failures, [])
+        self.assertIsNone(records[0]['unit'])
+        self.assertIsNone(records[0]['callsign'])
+        self.assertEqual(records[0]['frequency'], [])
+        self.assertIn('Teston Operations', records[1]['unit'])
+        self.assertIn('TESTON TOWER', records[1]['callsign'])
+        self.assertEqual(records[1]['frequency'], ['123.450', '123.455'])
 
     def test_non_circular_lateral_limit_has_no_invented_centre(self):
         records, failures = parse_military_atzs(military_page([ARC_ROW]))

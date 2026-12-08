@@ -7,9 +7,11 @@ invented and the stub headings are the printed ``°T to AD`` values.
 
 The military ATZ table prints one row per zone: name and lateral limits
 (a circle, or a combination of arcs), vertical limits, class, unit, callsign,
-hours and remarks. A circle becomes a WGS84 decimal-degree centre and its
-published radius in nautical miles; a non-circular lateral limit keeps
-``centre`` null and the printed text in ``lateral_limits``.
+channel/frequency, hours and remarks. A circle becomes a WGS84
+decimal-degree centre and its published radius in nautical miles; a
+non-circular lateral limit keeps ``centre`` null and the printed text in
+``lateral_limits``. The service columns keep their printed strings; every
+frequency in the cell is kept, in order, as MHz text.
 """
 
 import re
@@ -78,6 +80,8 @@ _MILITARY_LOWER_RE = re.compile(
     r'Lower limit:\s*(?P<value>.*?)\s*(?:Minimum limit:|Class:|$)',
     re.IGNORECASE | re.DOTALL)
 _MILITARY_CLASS_RE = re.compile(r'Class:\s*(?P<value>[A-Za-z])', re.IGNORECASE)
+_MILITARY_LANGUAGE_RE = re.compile(
+    r'^(?:English|French|German|Spanish)$', re.IGNORECASE)
 
 
 def _normalise(text: str) -> str:
@@ -358,6 +362,46 @@ def _military_text(cell) -> str:
     return _text_with_breaks(cell)
 
 
+def _military_paragraphs(cell) -> typing.List[str]:
+    """Non-empty printed paragraphs of one military ATZ cell."""
+    paragraphs = [_normalise(_text_with_breaks(paragraph))
+                  for paragraph in cell.find_all('p')]
+    return [paragraph for paragraph in paragraphs if paragraph]
+
+
+def _military_unit(cell) -> typing.Optional[str]:
+    """The printed ``Unit Providing`` value, or ``None`` for an empty cell."""
+    paragraphs = _military_paragraphs(cell)
+    if paragraphs:
+        return '\n'.join(paragraphs)
+    text = _normalise(_military_text(cell))
+    return text or None
+
+
+def _military_callsign(cell) -> typing.Optional[str]:
+    """
+    The printed callsign, stopping before the language/hours paragraphs.
+
+    More than one callsign paragraph is kept, separated by a newline; an empty
+    callsign cell returns ``None`` while its language and hours stay readable.
+    """
+    paragraphs = _military_paragraphs(cell)
+    if not paragraphs:
+        text = _normalise(_military_text(cell))
+        return text or None
+    callsigns = []
+    for paragraph in paragraphs:
+        if _MILITARY_LANGUAGE_RE.match(paragraph):
+            break
+        callsigns.append(paragraph)
+    return '\n'.join(callsigns) if callsigns else None
+
+
+def _military_frequency(cell) -> typing.List[str]:
+    """Every printed frequency in the ``Channel/Frequency`` cell, in order."""
+    return _FREQUENCY_RE.findall(_military_text(cell))
+
+
 def _military_atz_table(soup: BeautifulSoup):
     """The ENR 2.2 military ATZ ``table``."""
     matches = []
@@ -432,9 +476,10 @@ def _military_limit(regex: typing.Pattern, name: str, text: str, row: int,
 def _military_hours(cell, name: str, row: int,
                     failures: list) -> typing.Optional[str]:
     """The hours paragraph after the callsign and language paragraphs."""
-    paragraphs = [_normalise(_text_with_breaks(paragraph))
-                  for paragraph in cell.find_all('p')]
-    paragraphs = [paragraph for paragraph in paragraphs if paragraph]
+    paragraphs = _military_paragraphs(cell)
+    for index, paragraph in enumerate(paragraphs[:-1]):
+        if _MILITARY_LANGUAGE_RE.match(paragraph):
+            return paragraphs[index + 1]
     if len(paragraphs) >= 3:
         return paragraphs[2]
     failures.append(_failure(
@@ -462,6 +507,12 @@ def parse_military_atzs(
     decimal degrees and ``radius_nm`` is the printed radius in nautical
     miles (the page uses both 2.0 and 2.5 NM). Vertical limits stay as
     printed (for example ``2032 FT ALT``); there is no AGL conversion.
+
+    ``unit`` and ``callsign`` keep their printed text (``callsign`` stops
+    before the language and hours paragraphs), or ``None`` when the cell is
+    empty. ``frequency`` is every printed frequency in the
+    ``Channel/Frequency`` cell as MHz text, in order; an empty cell gives
+    ``[]``. Several values in one cell are kept.
 
     A circular row has ``centre`` ``{'lat', 'lng'}``, ``radius_nm`` and no
     ``lateral_limits``. A row whose lateral limit is printed as one or more
@@ -541,6 +592,9 @@ def parse_military_atzs(
                 class_ = None
             else:
                 class_ = _normalise(class_match.group('value')).upper()
+            unit = _military_unit(cells[1])
+            callsign = _military_callsign(cells[2])
+            frequency = _military_frequency(cells[3])
             hours = _military_hours(cells[2], name, row_number, failures)
         except Exception as error:  # noqa: BLE001 - keep the other rows
             failures.append(_failure(
@@ -559,6 +613,9 @@ def parse_military_atzs(
             'upper_limit': upper_limit,
             'lower_limit': lower_limit,
             'class': class_,
+            'unit': unit,
+            'callsign': callsign,
+            'frequency': frequency,
             'hours': hours,
             'remarks': _military_remarks(cells[4]),
             'source': MILITARY_ATZ_SOURCE,

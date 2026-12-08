@@ -263,3 +263,9 @@
 - Tests: 24 new tests (22 in `test_enr55.py`, 2 in `test_export_all.py`) use invented HTML only and were written before the code; full suite 482/482 OK.
 - Verify: the real 2026-11-26 cache matches every e81 acceptance line (380 records/unique row_ids, type counts, 297 point + 83 circle, upper 188 `-` / 162 FT AGL / 3 FT ALT / 27 FL, lower 191 SFC / 189 `-`, 70 winch rows, Upavon 3000 FT AGL, duplicate names kept). Cache export to `~/caa-map/trial-new/e86-out` gives 380 sites and 0 failures; exit 1 is only the pre-existing ABERDEEN CTA 3 and Woodvale VFR failures.
 - Issues: no E86 entry in PLAN.md to tick. No network, no commit.
+
+## 2026-12-08 (E95)
+- Done: `parse_military_atzs()` now adds `unit`, `callsign` and `frequency` to every record; `frequency` is a list of printed MHz strings in page order, matching the ENR-1.6 `lars.json` convention. Empty cells stay `None`/`[]`; multiple values in one cell are kept. Existing fields keep their earlier values.
+- Tests: one new invented-data test plus assertions in the existing circular-row test; full suite 483/483 OK.
+- Verify: cache-only `--date 2026-11-26` into `~/caa-map/trial-new/e95-out` gives 36 military ATZs, 0 failures and no missing new fields. Only `military_atzs.json` changed semantically against `e86-out`; `obstacles-meta.json` differs only in `generated_at`.
+- Issues: no E95 entry in PLAN.md to tick. No network, no commit.
