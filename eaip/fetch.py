@@ -5,7 +5,8 @@ It is deliberately synchronous and offline-testable: :func:`fetch_pages` takes
 an injectable ``opener`` and ``sleep`` so tests never touch the network.
 
 Pages are named by strings: ``menu``, ``ENR-1.6``, ``ENR-2.1``,
-``ENR-2.2``, ``ENR-4.1``, ``ENR-5.1`` and ``AD-2.<ICAO>``. Cache filenames
+``ENR-2.2``, ``ENR-4.1``, ``ENR-5.1``, ``ENR-5.2``, ``ENR-5.3``,
+``ENR-5.5``, ``ENR-5.6`` and ``AD-2.<ICAO>``. Cache filenames
 match the saved fixtures, for example ``EG-AD-2.EGKR.html`` and
 ``EG-ENR-2.1.html``.
 """
@@ -40,6 +41,18 @@ ENR41_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/e
 ENR51_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-ENR-5.1-en-GB.html'
 """URL format for the ENR-5.1 prohibited/restricted/danger areas page; ``{0}`` is the date."""
 
+ENR52_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-ENR-5.2-en-GB.html'
+"""URL format for the ENR-5.2 military exercise and training areas page; ``{0}`` is the date."""
+
+ENR53_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-ENR-5.3-en-GB.html'
+"""URL format for the ENR-5.3 other areas of activity page; ``{0}`` is the date."""
+
+ENR55_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-ENR-5.5-en-GB.html'
+"""URL format for the ENR-5.5 aerial sporting and recreational activities page; ``{0}`` is the date."""
+
+ENR56_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-ENR-5.6-en-GB.html'
+"""URL format for the ENR-5.6 other activities page; ``{0}`` is the date."""
+
 USER_AGENT = 'eaip-lib/0.0.1 (+https://github.com/propeller-app/eaip-lib)'
 """Identifying User-Agent sent with live requests."""
 
@@ -49,7 +62,8 @@ HTTP_TIMEOUT = 60.0
 MAX_CONSECUTIVE_FAILURES = 5
 """Abort after this many consecutive failed live requests."""
 
-ENR_PAGES = ('ENR-1.6', 'ENR-2.1', 'ENR-2.2', 'ENR-4.1', 'ENR-5.1')
+ENR_PAGES = ('ENR-1.6', 'ENR-2.1', 'ENR-2.2', 'ENR-4.1', 'ENR-5.1',
+             'ENR-5.2', 'ENR-5.3', 'ENR-5.5', 'ENR-5.6')
 """ENR pages fetched by name; filenames are ``EG-<page>.html``."""
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -144,6 +158,14 @@ def page_url(
         return ENR41_URL.format(date_text)
     if page == 'ENR-5.1':
         return ENR51_URL.format(date_text)
+    if page == 'ENR-5.2':
+        return ENR52_URL.format(date_text)
+    if page == 'ENR-5.3':
+        return ENR53_URL.format(date_text)
+    if page == 'ENR-5.5':
+        return ENR55_URL.format(date_text)
+    if page == 'ENR-5.6':
+        return ENR56_URL.format(date_text)
     if page.startswith('AD-2.'):
         return EAIP_AIRFIELD_URL.format(date_text, _icao_from_page(page))
     raise ValueError(f'Unknown page name {page!r}')
@@ -155,7 +177,7 @@ def page_urls(
     """
     Return a mapping of page name to URL.
 
-    Includes ``menu`` and the four ENR pages, plus one ``AD-2.<ICAO>`` entry
+    Includes ``menu`` and the ENR pages, plus one ``AD-2.<ICAO>`` entry
     per ICAO passed in ``icaos``.
 
     :param eaip_date: Date override, or ``None`` for the latest AIRAC date.

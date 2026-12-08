@@ -29,6 +29,10 @@ VALID_BODY = {
     'ENR-2.2': b'<html><div id="ENR-2.2">MATZ</div></html>',
     'ENR-4.1': b'<html><div id="ENR-4.1">VOR</div></html>',
     'ENR-5.1': b'<html><div id="ENR-5.1">DANGER</div></html>',
+    'ENR-5.2': b'<html><div id="ENR-5.2">MILITARY</div></html>',
+    'ENR-5.3': b'<html><div id="ENR-5.3">DANGER</div></html>',
+    'ENR-5.5': b'<html><div id="ENR-5.5">SPORT</div></html>',
+    'ENR-5.6': b'<html><div id="ENR-5.6">OTHER</div></html>',
     'AD-2.EGKR': b'<html><div id="AD-2.EGKR">Redhill</div></html>',
     'AD-2.EGKK': b'<html><div id="AD-2.EGKK">Gatwick</div></html>',
 }
@@ -133,11 +137,23 @@ class TestUrlsAndDates(unittest.TestCase):
             urls['ENR-5.1'],
             'https://www.aurora.nats.co.uk/htmlAIP/Publications/'
             '2026-11-26-AIRAC/html/eAIP/EG-ENR-5.1-en-GB.html')
+        for page in ('ENR-5.2', 'ENR-5.3', 'ENR-5.5', 'ENR-5.6'):
+            with self.subTest(page=page):
+                self.assertEqual(
+                    urls[page],
+                    'https://www.aurora.nats.co.uk/htmlAIP/Publications/'
+                    f'2026-11-26-AIRAC/html/eAIP/EG-{page}-en-GB.html')
 
     def test_enr_pages_include_the_new_1_6_and_2_2_pages(self):
         self.assertIn('ENR-1.6', fetch.ENR_PAGES)
         self.assertIn('ENR-2.2', fetch.ENR_PAGES)
         self.assertEqual(fetch.page_filename('ENR-2.2'), 'EG-ENR-2.2.html')
+
+    def test_enr_pages_include_enr_5_2_5_3_5_5_and_5_6(self):
+        for page in ('ENR-5.2', 'ENR-5.3', 'ENR-5.5', 'ENR-5.6'):
+            with self.subTest(page=page):
+                self.assertIn(page, fetch.ENR_PAGES)
+                self.assertEqual(fetch.page_filename(page), f'EG-{page}.html')
 
     def test_ad2_url_uses_airfield_constant(self):
         self.assertEqual(fetch.page_url('AD-2.EGKR', AIRAC_DATE),
@@ -177,7 +193,8 @@ class TestUrlsAndDates(unittest.TestCase):
 
     def test_cache_filenames_match_fixtures(self):
         self.assertEqual(fetch.page_filename('menu'), 'EG-menu-en-GB.html')
-        for page in ('ENR-1.6', 'ENR-2.1', 'ENR-2.2', 'ENR-4.1', 'ENR-5.1'):
+        for page in ('ENR-1.6', 'ENR-2.1', 'ENR-2.2', 'ENR-4.1', 'ENR-5.1',
+                     'ENR-5.2', 'ENR-5.3', 'ENR-5.5', 'ENR-5.6'):
             with self.subTest(page=page):
                 self.assertEqual(fetch.page_filename(page), f'EG-{page}.html')
         self.assertEqual(fetch.page_filename('AD-2.EGKR'),
@@ -211,6 +228,18 @@ class TestFixtureValidityGate(unittest.TestCase):
                  'ENR-5.1': 'EG-ENR-5.1.html'}
         for own, name in pages.items():
             body = fixture(name)
+            with self.subTest(page=own):
+                self.assertTrue(fetch.looks_like_page(own, body))
+            for other in pages:
+                if other == own:
+                    continue
+                with self.subTest(page=own, other=other):
+                    self.assertFalse(fetch.looks_like_page(other, body))
+
+    def test_new_enr_pages_pass_their_own_check_and_fail_others(self):
+        pages = ('ENR-5.2', 'ENR-5.3', 'ENR-5.5', 'ENR-5.6')
+        for own in pages:
+            body = VALID_BODY[own]
             with self.subTest(page=own):
                 self.assertTrue(fetch.looks_like_page(own, body))
             for other in pages:
@@ -286,21 +315,22 @@ class TestCache(unittest.TestCase):
             self.assertEqual(path.read_bytes(), VALID_BODY['ENR-2.1'])
 
     def test_existing_enr_cache_hits_survive_adding_optional_pages(self):
+        missing = ('ENR-1.6', 'ENR-2.2', 'ENR-5.2', 'ENR-5.3',
+                   'ENR-5.5', 'ENR-5.6')
         with TemporaryCache() as root:
             for page in ('ENR-2.1', 'ENR-4.1', 'ENR-5.1'):
                 write_cache(root, page, VALID_BODY[page])
             result, opener, _ = run(
                 fetch.ENR_PAGES,
-                [(200, VALID_BODY['ENR-1.6']),
-                 (200, VALID_BODY['ENR-2.2'])],
+                [(200, VALID_BODY[page]) for page in missing],
                 cache_root=root)
             self.assertEqual([url for url, _ in opener.calls],
-                             [fetch.page_url('ENR-1.6', AIRAC_DATE),
-                              fetch.page_url('ENR-2.2', AIRAC_DATE)])
+                             [fetch.page_url(page, AIRAC_DATE)
+                              for page in missing])
             self.assertEqual(sorted(p['page'] for p in result['cached']),
                              ['ENR-2.1', 'ENR-4.1', 'ENR-5.1'])
             self.assertEqual([p['page'] for p in result['fetched']],
-                             ['ENR-1.6', 'ENR-2.2'])
+                             list(missing))
 
     def test_enr_1_6_is_recorded_in_the_manifest(self):
         with TemporaryCache() as root:
