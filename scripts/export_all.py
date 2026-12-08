@@ -16,10 +16,10 @@ With neither ``--date`` nor ``--pages-dir`` the page directory is
 ``.cache/eaip-lib/<date>``; ``--pages-dir`` reads an explicit directory.
 When either option is given, every page must come from that directory; a
 missing required ENR page is an error and nothing is written. The ENR-1.6,
-ENR-2.2 and ENR-5.5 pages are optional: when one is absent the other exports
-still run and its JSON is not written. When one cannot be parsed, its JSON is
-not written, the reason is reported and the exit code is 1, but the other
-exports still run; stale files for that page are removed in both cases.
+ENR-2.2, ENR-5.5 and ENR-5.6 pages are optional: when one is absent the other
+exports still run and its JSON is not written. When one cannot be parsed, its
+JSON is not written, the reason is reported and the exit code is 1, but the
+other exports still run; stale files for that page are removed in both cases.
 """
 import argparse
 import datetime
@@ -30,12 +30,14 @@ import sys
 
 from eaip import fetch, vfr
 from eaip.export import (AERIAL_SITES_FAILURES_FILE, AERIAL_SITES_FILE,
+                         BIRD_AREAS_FAILURES_FILE, BIRD_AREAS_FILE,
                          FMC_FAILURES_FILE, FMC_FILE, LARS_FAILURES_FILE,
                          LARS_FILE, MATZ_FAILURES_FILE, MATZ_FILE,
                          MILITARY_ATZ_FAILURES_FILE, MILITARY_ATZ_FILE,
                          write_aerial_sites_file, write_airfields_file,
-                         write_airspace_files, write_danger_vors_files,
-                         write_fmc_file, write_lars_file, write_matz_file,
+                         write_airspace_files, write_bird_areas_file,
+                         write_danger_vors_files, write_fmc_file,
+                         write_lars_file, write_matz_file,
                          write_military_atzs_file)
 
 
@@ -68,6 +70,7 @@ ENR_FAILURES_FILE = 'enr_failures.json'
 LARS_PAGE = 'EG-ENR-1.6.html'
 MATZ_PAGE = 'EG-ENR-2.2.html'
 AERIAL_PAGE = 'EG-ENR-5.5.html'
+BIRD_PAGE = 'EG-ENR-5.6.html'
 _AD2_FILENAME_RE = re.compile(r'^EG-AD-2\.([A-Za-z0-9]+)\.html$')
 
 
@@ -265,6 +268,12 @@ def _discard_aerial_sites_files(out_dir):
         (pathlib.Path(out_dir) / filename).unlink(missing_ok=True)
 
 
+def _discard_bird_areas_files(out_dir):
+    """Remove ``bird_areas.json`` and its failures file if they exist."""
+    for filename in (BIRD_AREAS_FILE, BIRD_AREAS_FAILURES_FILE):
+        (pathlib.Path(out_dir) / filename).unlink(missing_ok=True)
+
+
 def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
                cache_root=None):
     """
@@ -285,7 +294,10 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     ``military_atzs_failures.json`` (``matz``, ``matz_error``,
     ``military_atzs``, ``military_atzs_error``). The optional ENR-5.5 page
     writes ``aerial_sites.json`` and ``aerial_sites_failures.json``; when it
-    is absent both are removed and the other exports still run.
+    is absent both are removed and the other exports still run. The optional
+    ENR-5.6 page works the same way for ``bird_areas.json`` and
+    ``bird_areas_failures.json`` (``bird_areas``, ``bird_area_failures``,
+    ``bird_areas_error``).
 
     :return: ``{'airspaces': ..., 'airfields': [...], 'danger_vors': ...,
         'fmcs': [...], 'fmc_failures': [...], 'ad2_failures': [...],
@@ -294,7 +306,9 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         None, 'matz_page': str, 'military_atzs': {...} or None,
         'military_atzs_error': str or None, 'aerial_sites': [...] or None,
         'aerial_site_failures': [...], 'aerial_sites_error': str or None,
-        'aerial_page': str, 'pages_dir': str,
+        'aerial_page': str, 'bird_areas': [...] or None,
+        'bird_area_failures': [...], 'bird_areas_error': str or None,
+        'bird_page': str, 'pages_dir': str,
         'ad2_pages_read': int, 'enr_sources': {...}, 'warnings': [...]}``,
         plus the ``--date`` VFR
         keys (``vfr_sites``, ``vrps``, ``obstacles`` and their
@@ -332,6 +346,19 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
             aerial_error = str(error)
     if aerial is None:
         _discard_aerial_sites_files(out_dir)
+
+    bird_path = pathlib.Path(pages_dir) / BIRD_PAGE
+    bird = None
+    bird_error = None
+    if bird_path.is_file():
+        try:
+            bird = write_bird_areas_file(
+                bird_path.read_text(encoding='utf-8'), str(out_dir),
+                source=(f'ENR-5.6 {date}' if date else 'ENR-5.6'))
+        except ValueError as error:
+            bird_error = str(error)
+    if bird is None:
+        _discard_bird_areas_files(out_dir)
 
     lars_path = pathlib.Path(pages_dir) / LARS_PAGE
     lars = None
@@ -395,6 +422,10 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         'aerial_site_failures': aerial['failures'] if aerial else [],
         'aerial_sites_error': aerial_error,
         'aerial_page': str(aerial_path),
+        'bird_areas': bird['bird_areas'] if bird else None,
+        'bird_area_failures': bird['failures'] if bird else [],
+        'bird_areas_error': bird_error,
+        'bird_page': str(bird_path),
         'fmcs': fmc['fmcs'],
         'fmc_failures': fmc['failures'],
         'ad2_failures': failures,
@@ -471,6 +502,23 @@ def main(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
             row_id = (failure['row_id']
                       if failure['row_id'] is not None else '-')
             print(f'  skipped {failure["name"]} (row {row_id}): '
+                  f'{failure["reason"]}', file=sys.stderr)
+
+    bird = result['bird_areas']
+    if bird is None:
+        if result['bird_areas_error'] is not None:
+            print(f'{BIRD_AREAS_FILE}: not written '
+                  f'({result["bird_areas_error"]})')
+        else:
+            print(f'{BIRD_AREAS_FILE}: not written '
+                  f'(ENR-5.6 page missing: {result["bird_page"]})')
+    else:
+        print(f'{BIRD_AREAS_FILE}: {len(bird)} entries')
+        print(f'{BIRD_AREAS_FAILURES_FILE}: '
+              f'{len(result["bird_area_failures"])} failures')
+        for failure in result['bird_area_failures']:
+            row = failure['row'] if failure['row'] is not None else '-'
+            print(f'  skipped {failure["name"]} (row {row}): '
                   f'{failure["reason"]}', file=sys.stderr)
 
     print(f'{FMC_FILE}: {len(result["fmcs"])} entries')
@@ -626,6 +674,8 @@ def cli(argv=None):
         or result['military_atzs_error']
         or result.get('aerial_sites_error')
         or result.get('aerial_site_failures')
+        or result.get('bird_areas_error')
+        or result.get('bird_area_failures')
         or result.get('vfr_error')
         or result.get('vrp_error')
         or result.get('obstacles_error')

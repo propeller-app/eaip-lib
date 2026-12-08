@@ -269,3 +269,10 @@
 - Tests: one new invented-data test plus assertions in the existing circular-row test; full suite 483/483 OK.
 - Verify: cache-only `--date 2026-11-26` into `~/caa-map/trial-new/e95-out` gives 36 military ATZs, 0 failures and no missing new fields. Only `military_atzs.json` changed semantically against `e86-out`; `obstacles-meta.json` differs only in `generated_at`.
 - Issues: no E95 entry in PLAN.md to tick. No network, no commit.
+
+## 2026-12-08 (E97)
+- Done: new `eaip/enr56.py` parses ENR 5.6 into 19 bird areas (15 circles, 4 polygons) with combined vertical limits, whitespace-tolerant circle/polygon wordings, printed remarks kept, and the pigeon-release airport table skipped. `eaip/export.py` writes `bird_areas.json` plus `bird_areas_failures.json`; `scripts/export_all.py` treats ENR-5.6 as optional and removes stale files when the page is absent.
+- Tests: 11 new invented-data tests in `tests/test_enr56.py` written first; full suite 494/494 OK.
+- Verify: cache-only `--date 2026-11-26` into `~/caa-map/trial-new/e97-out` gives 19 areas and 0 failures. Against `e95-out` only the two new bird files and `obstacles-meta.json`'s `generated_at` differ; the other 24 files are byte-identical.
+- Issues: no E97 entry in PLAN.md to tick. Exit 1 is only the pre-existing ABERDEEN CTA 3 and Woodvale VFR failures. No network, no commit.
+
