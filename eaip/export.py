@@ -36,6 +36,9 @@ BIRD_AREAS_FILE = 'bird_areas.json'
 BIRD_AREAS_FAILURES_FILE = 'bird_areas_failures.json'
 ENR53_HAZARDS_FILE = 'enr53_hazards.json'
 ENR53_HAZARDS_FAILURES_FILE = 'enr53_hazards_failures.json'
+NAVAIDS_FILE = 'navaids.json'
+NAVAIDS_SKIPPED_FILE = 'navaids_skipped.json'
+_NAVAID_TYPES = ('NDB', 'DME')
 _LARS_NUMBER = '4.1.6'
 _LARS_HEADERS = ('Unit', 'Position', 'Frequency', 'Service Radius',
                  'Availability')
@@ -1965,6 +1968,133 @@ def write_danger_vors_files(enr51_html: str, enr41_html: str,
                   encoding='utf-8') as handle:
             json.dump(value, handle, ensure_ascii=False, indent=1)
     return {'danger': danger, 'vors': vors}
+
+
+def _skipped_navaid(record: typing.Mapping[str, typing.Any],
+                    reason: str) -> dict:
+    """One ``navaids_skipped.json`` entry."""
+    return {
+        'id': record['id'],
+        'name': record['name'],
+        'type': record['type'],
+        'reason': reason,
+    }
+
+
+def export_navaids(
+        records: typing.Iterable[typing.Mapping[str, typing.Any]],
+        source: str = 'ENR-4.1',
+) -> typing.Dict[str, typing.List[dict]]:
+    """
+    Export ENR-4.1 NDB and DME-only rows in caa-map's navaids.json shape.
+
+    VOR and VOR/DME rows belong to vors.json and are ignored here, not
+    skipped. An NDB keeps its printed kHz frequency, with ``frequency.value``
+    the printed text (for example ``'433.500'``). A DME keeps its printed
+    channel and its paired (ghost) frequency in MHz. A row whose required
+    value is missing, or whose printed unit differs from the field's unit,
+    goes to ``skipped`` with the reason instead of being guessed.
+
+    Entry keys are always ``id``, ``name``, ``type``, ``location``,
+    ``frequency``, ``channel``, ``paired_frequency_mhz``, ``elevation_ft``,
+    ``hours``, ``remarks`` and ``source``.
+
+    :param records: Records from :func:`eaip.enr41.parse_enr41`.
+    :param source: Value for each record's ``source`` field.
+    :return: ``{'navaids': [...], 'skipped': [{'id', 'name', 'type',
+        'reason'}]}`` in document order. ``location`` is WGS84 decimal
+        degrees, ``paired_frequency_mhz`` is MHz and ``elevation_ft`` feet.
+    """
+    result = {'navaids': [], 'skipped': []}
+
+    for record in records:
+        kind = record.get('type')
+        if kind not in _NAVAID_TYPES:
+            continue
+
+        frequency = None
+        channel = None
+        paired_frequency_mhz = None
+        if kind == 'NDB':
+            printed = record.get('frequency')
+            if printed is None:
+                result['skipped'].append(
+                    _skipped_navaid(record, 'missing frequency'))
+                continue
+            frequency = {'value': printed['text'], 'unit': printed['unit']}
+        else:
+            dme = record.get('dme') or {}
+            channel = dme.get('channel')
+            if channel is None:
+                result['skipped'].append(
+                    _skipped_navaid(record, 'missing channel'))
+                continue
+            printed = record.get('paired_frequency')
+            if printed is not None:
+                if printed['unit'] != 'MHz':
+                    result['skipped'].append(_skipped_navaid(
+                        record,
+                        f'paired frequency in {printed["unit"]}, not MHz'))
+                    continue
+                paired_frequency_mhz = printed['value']
+
+        elevation_ft = None
+        elevation = record.get('elevation')
+        if elevation is not None:
+            if elevation['unit'] != 'FT':
+                result['skipped'].append(_skipped_navaid(
+                    record, f'elevation in {elevation["unit"]}, not FT'))
+                continue
+            elevation_ft = elevation['value']
+
+        location = record['location']
+        result['navaids'].append({
+            'id': record['id'],
+            'name': record['name'],
+            'type': kind,
+            'location': {'lat': location['lat'], 'lng': location['lng']},
+            'frequency': frequency,
+            'channel': channel,
+            'paired_frequency_mhz': paired_frequency_mhz,
+            'elevation_ft': elevation_ft,
+            'hours': record.get('hours'),
+            'remarks': record.get('remarks'),
+            'source': source,
+        })
+
+    return result
+
+
+def write_navaids_file(
+        enr41_html: str,
+        out_dir: str,
+        source: str = 'ENR-4.1',
+) -> typing.Dict[str, list]:
+    """
+    Parse ENR-4.1 and write ``navaids.json``.
+
+    ``navaids_skipped.json`` is written only when an NDB or DME row cannot be
+    exported; otherwise a stale copy is removed. Files use UTF-8 and
+    one-space indentation; the directory is created if needed.
+
+    :param enr41_html: The eAIP ENR-4.1 HTML document.
+    :param out_dir: Directory to write the files into.
+    :param source: Value for each record's ``source`` field.
+    :return: ``{'navaids': [...], 'skipped': [...]}`` as from
+        :func:`export_navaids`.
+    """
+    result = export_navaids(parse_enr41(enr41_html), source=source)
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, NAVAIDS_FILE), 'w',
+              encoding='utf-8') as handle:
+        json.dump(result['navaids'], handle, ensure_ascii=False, indent=1)
+    skipped_path = os.path.join(out_dir, NAVAIDS_SKIPPED_FILE)
+    if result['skipped']:
+        with open(skipped_path, 'w', encoding='utf-8') as handle:
+            json.dump(result['skipped'], handle, ensure_ascii=False, indent=1)
+    elif os.path.exists(skipped_path):
+        os.remove(skipped_path)
+    return result
 
 
 def _aerial_limit(limit: typing.Optional[typing.Mapping[str, typing.Any]]

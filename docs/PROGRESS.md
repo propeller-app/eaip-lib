@@ -289,4 +289,10 @@
 - Verify: cache-only `--date 2026-11-26` into `~/caa-map/trial-new/e117-out` writes airfields.json with 116 entries; exit 1 is only ABERDEEN CTA 3, Woodvale VFR and MOD PORTON DOWN.
 - Issues: no E117 entry in PLAN.md to tick; narrative hour lines ("As required during AD hours", etc.) stay in characteristics because only HN/H24/HJ-prefixed lines count as hours. No network, no commit.
 
+## 2026-12-10 (E118)
+- Done: `eaip/export.py` adds `export_navaids`/`write_navaids_file`, writing `navaids.json` (NDB + DME-only ENR-4.1 rows) with id, name, type, location, frequency {value, unit}, channel, paired_frequency_mhz, elevation_ft, hours, remarks and source "ENR-4.1"; `vors.json`/`vors_skipped.json` are untouched. `navaids_skipped.json` is written only when a row cannot be exported (missing frequency/channel or a non-FT/non-MHz unit) and a stale copy is removed otherwise. `scripts/export_all.py` calls it next to the vors export.
+- Tests: 20 new invented-data/fixture tests in `tests/test_export_navaids.py` (written first); full suite 533/533 OK (252 s).
+- Verify: cache-only `--date 2026-11-26` into `~/caa-map/trial-new/e118-out` gives 2 NDB (HEN 433.500 kHz at 51.759742/-0.790292, WOD 352.000 kHz) and 31 DME, all with a channel, 30 with a paired frequency (LON none), BKY 109Y/116.25, 0 skipped. `vors.json` and `vors_skipped.json` md5-identical to `e117-out`; only `navaids.json` and `obstacles-meta.json`'s generated_at differ across the 30 shared files. Exit 1 is only ABERDEEN CTA 3, Woodvale VFR and MOD PORTON DOWN.
+- Issues: no E118 entry in PLAN.md to tick; NDB `frequency.value` is the printed string ("433.500") to keep trailing zeros, so it is not numeric. No network, no commit.
+
 

@@ -36,11 +36,12 @@ from eaip.export import (AERIAL_SITES_FAILURES_FILE, AERIAL_SITES_FILE,
                          FMC_FAILURES_FILE, FMC_FILE, LARS_FAILURES_FILE,
                          LARS_FILE, MATZ_FAILURES_FILE, MATZ_FILE,
                          MILITARY_ATZ_FAILURES_FILE, MILITARY_ATZ_FILE,
+                         NAVAIDS_FILE, NAVAIDS_SKIPPED_FILE,
                          write_aerial_sites_file, write_airfields_file,
                          write_airspace_files, write_bird_areas_file,
                          write_danger_vors_files, write_enr53_hazards_file,
                          write_fmc_file, write_lars_file, write_matz_file,
-                         write_military_atzs_file)
+                         write_military_atzs_file, write_navaids_file)
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -66,6 +67,7 @@ OUTPUT_FILES = (
     'danger_skipped.json',
     'vors.json',
     'vors_skipped.json',
+    'navaids.json',
 )
 AD2_FAILURES_FILE = 'ad2_failures.json'
 ENR_FAILURES_FILE = 'enr_failures.json'
@@ -313,18 +315,19 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     categories are not exported.
 
     :return: ``{'airspaces': ..., 'airfields': [...], 'danger_vors': ...,
-        'fmcs': [...], 'fmc_failures': [...], 'ad2_failures': [...],
-        'enr_failures': [...], 'lars': {...} or None, 'lars_error': str or
-        None, 'lars_page': str, 'matz': {...} or None, 'matz_error': str or
-        None, 'matz_page': str, 'military_atzs': {...} or None,
-        'military_atzs_error': str or None, 'aerial_sites': [...] or None,
-        'aerial_site_failures': [...], 'aerial_sites_error': str or None,
-        'aerial_page': str, 'bird_areas': [...] or None,
-        'bird_area_failures': [...], 'bird_areas_error': str or None,
-        'bird_page': str, 'enr53_hazards': [...] or None,
-        'enr53_hazard_failures': [...], 'enr53_hazards_error': str or None,
-        'enr53_page': str, 'pages_dir': str,
-        'ad2_pages_read': int, 'enr_sources': {...}, 'warnings': [...]}``,
+        'navaids': {...}, 'fmcs': [...], 'fmc_failures': [...],
+        'ad2_failures': [...], 'enr_failures': [...], 'lars': {...} or None,
+        'lars_error': str or None, 'lars_page': str, 'matz': {...} or None,
+        'matz_error': str or None, 'matz_page': str,
+        'military_atzs': {...} or None, 'military_atzs_error': str or None,
+        'aerial_sites': [...] or None, 'aerial_site_failures': [...],
+        'aerial_sites_error': str or None, 'aerial_page': str,
+        'bird_areas': [...] or None, 'bird_area_failures': [...],
+        'bird_areas_error': str or None, 'bird_page': str,
+        'enr53_hazards': [...] or None, 'enr53_hazard_failures': [...],
+        'enr53_hazards_error': str or None, 'enr53_page': str,
+        'pages_dir': str, 'ad2_pages_read': int, 'enr_sources': {...},
+        'warnings': [...]}``,
         plus the ``--date`` VFR
         keys (``vfr_sites``, ``vrps``, ``obstacles`` and their
         failures/dates/errors).
@@ -348,6 +351,7 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     fmc = write_fmc_file(ad2_pages, str(out_dir))
     danger_vors = write_danger_vors_files(
         documents['ENR-5.1'], documents['ENR-4.1'], str(out_dir))
+    navaids = write_navaids_file(documents['ENR-4.1'], str(out_dir))
 
     aerial_path = pathlib.Path(pages_dir) / AERIAL_PAGE
     aerial = None
@@ -446,6 +450,7 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         'airspaces': airspaces,
         'airfields': airfields,
         'danger_vors': danger_vors,
+        'navaids': navaids,
         'aerial_sites': aerial['aerial_sites'] if aerial else None,
         'aerial_site_failures': aerial['failures'] if aerial else [],
         'aerial_sites_error': aerial_error,
@@ -514,9 +519,20 @@ def main(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         'danger_skipped.json': len(danger_vors['danger']['skipped']),
         'vors.json': len(danger_vors['vors']['vors']),
         'vors_skipped.json': len(danger_vors['vors']['skipped']),
+        'navaids.json': len(result['navaids']['navaids']),
     }
     for filename in OUTPUT_FILES:
         print(f'{filename}: {counts[filename]} entries')
+
+    navaids_skipped = result['navaids']['skipped']
+    if navaids_skipped:
+        print(f'{NAVAIDS_SKIPPED_FILE}: {len(navaids_skipped)} failures')
+        for failure in navaids_skipped:
+            print(f'  skipped {failure["name"]} '
+                  f'({failure["type"]} {failure["id"]}): '
+                  f'{failure["reason"]}', file=sys.stderr)
+    else:
+        print(f'{NAVAIDS_SKIPPED_FILE}: not written (0 skipped)')
 
     aerial = result['aerial_sites']
     if aerial is None:
