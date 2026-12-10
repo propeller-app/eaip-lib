@@ -13,6 +13,8 @@ from eaip.enr21 import _text_with_breaks, parse_enr21
 from eaip.enr22 import match_icao, parse_enr22, parse_military_atzs
 from eaip.enr41 import parse_enr41
 from eaip.enr51 import parse_enr51, parse_enr51_boundaries
+from eaip.enr53 import (CHARTED_CATEGORIES, parse_enr53,
+                        parse_enr53_geometry)
 from eaip.enr55 import parse_enr55, parse_enr55_geometry, parse_enr55_types
 from eaip.enr56 import parse_enr56, parse_enr56_geometry
 
@@ -32,6 +34,8 @@ AERIAL_SITES_FILE = 'aerial_sites.json'
 AERIAL_SITES_FAILURES_FILE = 'aerial_sites_failures.json'
 BIRD_AREAS_FILE = 'bird_areas.json'
 BIRD_AREAS_FAILURES_FILE = 'bird_areas_failures.json'
+ENR53_HAZARDS_FILE = 'enr53_hazards.json'
+ENR53_HAZARDS_FAILURES_FILE = 'enr53_hazards_failures.json'
 _LARS_NUMBER = '4.1.6'
 _LARS_HEADERS = ('Unit', 'Position', 'Frequency', 'Service Radius',
                  'Availability')
@@ -2075,6 +2079,91 @@ def write_bird_areas_file(
                   encoding='utf-8') as handle:
             json.dump(value, handle, ensure_ascii=False, indent=1)
     return {'bird_areas': areas, 'failures': failures}
+
+
+def export_enr53_hazards(
+        records: typing.Iterable[typing.Mapping[str, typing.Any]],
+        source: str = 'ENR-5.3',
+) -> typing.Tuple[typing.List[dict], typing.List[dict]]:
+    """
+    Export the ENR-5.3 categories the chart legend shows.
+
+    Only ``CHARTED_CATEGORIES`` (HIRTA, gas venting stations and permanent
+    laser sites) are exported. Every other ENR-5.3 category is deliberately
+    omitted, including its geometry failures. A charted record whose geometry
+    cannot be parsed is returned as a failure instead of being silently
+    dropped or guessed.
+
+    :param records: Records from :func:`eaip.enr53.parse_enr53`.
+    :param source: Value for each record's ``source`` field.
+    :return: ``(hazards, failures)`` in document order. A hazard has ``name``,
+        ``category``, ``geometry``, ``upper_limit``, ``lower_limit``,
+        ``remarks`` and ``source``. Circle and limit shapes match
+        ``aerial_sites.json``; a polygon has ``shape`` and closed ``points``.
+        Coordinates are WGS84 decimal degrees, ``radius_nm`` nautical miles
+        and altitudes feet with the printed reference code. A failure has
+        ``row``, ``row_id``, ``name`` and ``reason``.
+    """
+    hazards = []
+    failures = []
+    charted = tuple(CHARTED_CATEGORIES)
+    for record in records:
+        if record.get('category') not in charted:
+            continue
+        try:
+            geometry = parse_enr53_geometry(record)
+        except (BoundaryError, ValueError, KeyError) as error:
+            failures.append({
+                'row': record.get('row'),
+                'row_id': record.get('row_id'),
+                'name': record['name'],
+                'reason': f'geometry failed to parse: {error}',
+            })
+            continue
+
+        limits = record.get('limits') or {}
+        hazards.append({
+            'name': record['name'],
+            'category': record['category'],
+            'geometry': geometry,
+            'upper_limit': _aerial_limit(limits.get('upper')),
+            'lower_limit': _aerial_limit(limits.get('lower')),
+            'remarks': record.get('remarks'),
+            'source': source,
+        })
+
+    return hazards, failures
+
+
+def write_enr53_hazards_file(
+        html: str,
+        out_dir: str,
+        source: str = 'ENR-5.3',
+) -> typing.Dict[str, list]:
+    """
+    Parse ENR-5.3 and write ``enr53_hazards.json`` plus its failures sidecar.
+
+    Files use UTF-8 and one-space indentation; the directory is created if
+    needed. Row and geometry failures are written, not raised.
+
+    :param html: The eAIP ENR-5.3 HTML document.
+    :param out_dir: Directory to write the files into.
+    :param source: Value for each record's ``source`` field.
+    :return: ``{'enr53_hazards': [...], 'failures': [...]}`` as from
+        :func:`export_enr53_hazards`, with parse failures included in
+        ``failures``.
+    """
+    records, parse_failures = parse_enr53(html)
+    hazards, export_failures = export_enr53_hazards(records, source=source)
+    failures = parse_failures + export_failures
+    os.makedirs(out_dir, exist_ok=True)
+    for filename, value in ((ENR53_HAZARDS_FILE, hazards),
+                            (ENR53_HAZARDS_FAILURES_FILE, failures)):
+        with open(os.path.join(out_dir, filename), 'w',
+                  encoding='utf-8') as handle:
+            json.dump(value, handle, ensure_ascii=False, indent=1)
+    return {'enr53_hazards': hazards, 'failures': failures}
+
 
 
 def _lars_section(soup: BeautifulSoup):

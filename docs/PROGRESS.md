@@ -276,3 +276,9 @@
 - Verify: cache-only `--date 2026-11-26` into `~/caa-map/trial-new/e97-out` gives 19 areas and 0 failures. Against `e95-out` only the two new bird files and `obstacles-meta.json`'s `generated_at` differ; the other 24 files are byte-identical.
 - Issues: no E97 entry in PLAN.md to tick. Exit 1 is only the pre-existing ABERDEEN CTA 3 and Woodvale VFR failures. No network, no commit.
 
+## 2026-12-10 (E105)
+- Done: new `eaip/enr53.py` parses all 290 ENR 5.3 rows into 12 categories (counts match E94) and `eaip/export.py` exports only the charted HIRTA, GVS and laser categories to `enr53_hazards.json` + `enr53_hazards_failures.json`; `scripts/export_all.py` treats ENR-5.3 as optional and removes stale files when absent.
+- Tests: 12 invented-data tests in `tests/test_enr53.py` written first; full suite 506/506 OK (337 s).
+- Verify: cache-only `--date 2026-11-26` into `~/caa-map/trial-new/e105-out` gives 94 hazards (38 HIRTA circles, 39 GVS circles + 1 polygon, 16 laser circles) and 1 failure (MOD PORTON DOWN, same-extent EGD127); uncharted categories are not exported.
+- Issues: 29 HIRTA circles are below the legend's 0.5 NM threshold and may not be charted; remarks keep the merged ENR 5.3 remarks/hours text; no E105 entry in PLAN.md to tick. No network, no commit.
+
