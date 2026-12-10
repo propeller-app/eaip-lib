@@ -21,7 +21,7 @@ def _table(rows):
 
 
 def _page(name, rows_2_12=None, rows_2_18=None, extra_2_2=None,
-          rows_2_24=None):
+          rows_2_24=None, rows_2_15=None):
     """A minimal AD 2 page for fields the fixtures do not contain."""
     rows_2_2 = [
         ['1', 'ARP coordinates and site at AD',
@@ -35,6 +35,12 @@ def _page(name, rows_2_12=None, rows_2_18=None, extra_2_2=None,
             '<div id="EGZZ-AD-2.24"><h4 class="Title">'
             'EGZZ AD 2.24 CHARTS RELATED TO AN AERODROME</h4>'
             f'{_table(rows_2_24)}</div>')
+    lighting = ''
+    if rows_2_15 is not None:
+        lighting = (
+            '<div id="EGZZ-AD-2.15"><h4 class="Title">'
+            'EGZZ AD 2.15 OTHER LIGHTING, SECONDARY POWER SUPPLY</h4>'
+            f'{_table([[], []] + rows_2_15)}</div>')
     return (
         '<html><body><div id="AD-2.EGZZ">'
         '<div id="EGZZ-AD-2.1"><h4 class="Title">'
@@ -46,6 +52,7 @@ def _page(name, rows_2_12=None, rows_2_18=None, extra_2_2=None,
         '<div id="EGZZ-AD-2.12"><h4 class="Title">'
         'EGZZ AD 2.12 RUNWAY PHYSICAL CHARACTERISTICS</h4>'
         f'{_table([[], []] + (rows_2_12 or []))}</div>'
+        + lighting +
         '<div id="EGZZ-AD-2.18"><h4 class="Title">'
         'EGZZ AD 2.18 AIR TRAFFIC SERVICES COMMUNICATION FACILITIES'
         '</h4>'
@@ -88,10 +95,24 @@ class TestExportAirfields(unittest.TestCase):
             'length_m': 2561,
             'width_m': 45,
             'surface': 'Asphalt, Grooved',
+            'true_bearing_deg': 77.63,
+            'threshold': {
+                'lat': 51.14751111111111,
+                'lng': -0.2081027777777778,
+            },
         })
         self.assertEqual(len(record['runways']), 4)
+        self.assertEqual(
+            [runway['true_bearing_deg'] for runway in record['runways']],
+            [77.63, 257.65, 77.63, 257.65])
+        self.assertEqual(
+            [runway['designator'] for runway in record['runways']],
+            ['08L', '26R', '08R', '26L'])
         self.assertEqual(record['source'], SOURCE)
         self.assertNotIn('aerodrome_type', record)
+
+    def test_gatwick_light_beacon_is_null_when_the_cell_is_a_dash(self):
+        self.assertIsNone(self.by_id['EGKK']['light_beacon'])
 
     def test_redhill_fields(self):
         record = self.by_id['EGKR']
@@ -107,8 +128,24 @@ class TestExportAirfields(unittest.TestCase):
             'length_m': 683,
             'width_m': 23,
             'surface': 'Grass',
+            'true_bearing_deg': 74.43,
+            'threshold': {
+                'lat': 51.21356388888889,
+                'lng': -0.14324722222222222,
+            },
         })
         self.assertEqual(len(record['runways']), 6)
+
+    def test_redhill_light_beacon_accepts_whole_second_coordinates(self):
+        self.assertEqual(self.by_id['EGKR']['light_beacon'], {
+            'type': 'ABN',
+            'location': {
+                'lat': 51.216944444444444,
+                'lng': -0.1436111111111111,
+            },
+            'characteristics': 'Flashing White/Green',
+            'hours': 'HN',
+        })
 
     def test_missing_values_are_null_and_optional_type_is_kept(self):
         page = _page(
@@ -131,7 +168,86 @@ class TestExportAirfields(unittest.TestCase):
             'length_m': None,
             'width_m': None,
             'surface': None,
+            'true_bearing_deg': None,
+            'threshold': None,
         })
+        self.assertIsNone(record['light_beacon'])
+
+    def test_light_beacon_decimal_seconds_characteristics_and_no_hours(self):
+        page = _page(
+            'Test Airfield',
+            rows_2_15=[[
+                '1', 'ABN/IBN location, characteristics and hours of '
+                'operation',
+                'ABN: 521436.97N 0025251.70W\nFlashing White.',
+            ]],
+        )
+        record = export_airfields({'EG-AD-2.EGZZ.html': page})[0]
+        self.assertEqual(record['light_beacon'], {
+            'type': 'ABN',
+            'location': {
+                'lat': 52.24360277777778,
+                'lng': -2.8810277777777777,
+            },
+            'characteristics': 'Flashing White',
+            'hours': None,
+        })
+
+    def test_light_beacon_ibn_keeps_the_quoted_ident(self):
+        page = _page(
+            'Test Airfield',
+            rows_2_15=[[
+                '1', 'ABN/IBN location, characteristics and hours of '
+                'operation',
+                "IBN: 523055.92N 0021548.99W\nFlashing Green 'WBA'",
+            ]],
+        )
+        record = export_airfields({'EG-AD-2.EGZZ.html': page})[0]
+        self.assertEqual(record['light_beacon'], {
+            'type': 'IBN',
+            'location': {
+                'lat': 52.51553333333333,
+                'lng': -2.2636083333333334,
+            },
+            'characteristics': "Flashing Green 'WBA'",
+            'hours': None,
+        })
+
+    def test_light_beacon_without_a_coordinate_keeps_the_text(self):
+        page = _page(
+            'Test Airfield',
+            rows_2_15=[[
+                '1', 'ABN/IBN location, characteristics and hours of '
+                'operation',
+                "IBN:\nFlashing Green 'NT'",
+            ]],
+        )
+        record = export_airfields({'EG-AD-2.EGZZ.html': page})[0]
+        self.assertEqual(record['light_beacon'], {
+            'type': 'IBN',
+            'location': None,
+            'characteristics': "Flashing Green 'NT'",
+            'hours': None,
+        })
+
+    def test_light_beacon_h24_line_is_hours_not_characteristics(self):
+        page = _page(
+            'Test Airfield',
+            rows_2_15=[[
+                '1', 'ABN/IBN location, characteristics and hours of '
+                'operation',
+                "IBN: 534421.90N 0025250.18W\nFlashing Green 'WQ'\nH24",
+            ]],
+        )
+        record = export_airfields({'EG-AD-2.EGZZ.html': page})[0]
+        self.assertEqual(record['light_beacon']['characteristics'],
+                         "Flashing Green 'WQ'")
+        self.assertEqual(record['light_beacon']['hours'], 'H24')
+
+    def test_light_beacon_is_null_when_the_section_is_absent(self):
+        page = _page('Test Airfield')
+        record = export_airfields({'EG-AD-2.EGZZ.html': page})[0]
+        self.assertIsNone(record['light_beacon'])
 
     def test_mixed_case_name_is_not_changed(self):
         page = _page('Test Airfield')

@@ -282,3 +282,11 @@
 - Verify: cache-only `--date 2026-11-26` into `~/caa-map/trial-new/e105-out` gives 94 hazards (38 HIRTA circles, 39 GVS circles + 1 polygon, 16 laser circles) and 1 failure (MOD PORTON DOWN, same-extent EGD127); uncharted categories are not exported.
 - Issues: 29 HIRTA circles are below the legend's 0.5 NM threshold and may not be charted; remarks keep the merged ENR 5.3 remarks/hours text; no E105 entry in PLAN.md to tick. No network, no commit.
 
+## 2026-12-10 (E117)
+- Done: `eaip/export.py` now gives every `runways[]` entry `true_bearing_deg` (degrees true, null for "-") and `threshold` ({lat,lng} WGS84 decimal, null when absent), and every airfield record a `light_beacon` (null, or `{type: ABN|IBN, location|null, characteristics, hours}`) from AD 2.15. Existing fields are unchanged; `Runway.elevation`'s decimal-THR defect is untouched.
+- Tests: exact-dict runway assertions extended and 7 beacon/null tests added in `tests/test_export_airfields.py` (written first); full suite 513/513 OK (249 s).
+- Verify: re-reading the real 2026-11-26 cache gives 398 runway rows with 4 null bearings and 4 null thresholds (EGBM 03/21, EGNL 05/23), EGKB 03 25.7 / 21 205.7, EGKK 08L/08R 77.63 and 26L/26R 257.65; beacons 19 ABN, 10 IBN, 87 null, EGBS/EGKR/EGBO match every acceptance line.
+- Verify: cache-only `--date 2026-11-26` into `~/caa-map/trial-new/e117-out` writes airfields.json with 116 entries; exit 1 is only ABERDEEN CTA 3, Woodvale VFR and MOD PORTON DOWN.
+- Issues: no E117 entry in PLAN.md to tick; narrative hour lines ("As required during AD hours", etc.) stay in characteristics because only HN/H24/HJ-prefixed lines count as hours. No network, no commit.
+
+

@@ -45,6 +45,15 @@ _SERVICE_FREQUENCY_RE = re.compile(r'\d{3}\.\d{3}')
 # The eAIP prints the coordinates directly after the letters ("VDF505009.73N"),
 # so there is no word boundary after VDF.
 _VDF_RE = re.compile(r'\bVDF', re.IGNORECASE)
+# DMS as printed in AD 2.2, AD 2.12 and AD 2.15: whole seconds ("511301N") or
+# decimal seconds ("521436.97N"). Latitude is two degree digits, longitude
+# three; the pair is separated by whitespace.
+_POINT_RE = re.compile(
+    r'(\d{2})(\d{2})(\d{2}(?:\.\d+)?)([NS])\s+'
+    r'(\d{3})(\d{2})(\d{2}(?:\.\d+)?)([EW])')
+# AD 2.15 prints an hours line either as the code alone ("HN") or starting a
+# sentence ("HN during aerodrome operating hours.").
+_BEACON_HOURS_RE = re.compile(r'^(HN|H24|HJ)\b', re.IGNORECASE)
 # AD 2.24 chart file identifiers look like "AD 2.EGKK-8-1" or, on EGPG,
 # "AD 2-EGPG-8-1". The middle number is the AD 2.24 subsection.
 _CHART_ID_RE = re.compile(
@@ -581,6 +590,64 @@ def _decimal_degrees(degrees: str, minutes: str, seconds: str,
     return -value if direction in ('S', 'W') else value
 
 
+def _point(value: typing.Any) -> typing.Optional[typing.Dict[str, float]]:
+    """The first printed DMS coordinate pair as WGS84 decimal degrees."""
+    match = _POINT_RE.search(str(value or ''))
+    if match is None:
+        return None
+    return {
+        'lat': _decimal_degrees(*match.groups()[:4]),
+        'lng': _decimal_degrees(*match.groups()[4:]),
+    }
+
+
+def _airfield_light_beacon(airfield: typing.Any) -> typing.Optional[dict]:
+    """
+    The AD 2.15 aerodrome beacon, or ``None`` when the cell prints a dash.
+
+    ``type`` is the printed ``ABN`` (aerodrome beacon) or ``IBN``
+    (identification beacon). ``location`` is WGS84 decimal degrees or
+    ``None`` when the cell prints no coordinate. ``characteristics`` is the
+    remaining text with the printed trailing full stop removed; ``hours`` is
+    the first line that starts with an hours code (``HN``, ``H24``, ``HJ``),
+    as printed, or ``None``.
+    """
+    for row in _airfield_rows(airfield, 'OTHER LIGHTING'):
+        if len(row) < 3 or 'ABN/IBN' not in _cell_text(row[1]).upper():
+            continue
+        cell = str(row[2]).replace('\xa0', ' ')
+        if _cell_text(cell).upper() in ('', '-', 'NIL'):
+            return None
+        lines = [line for line in (_cell_text(part)
+                                   for part in cell.split('\n')) if line]
+        if not lines:
+            return None
+        match = re.match(r'^(ABN|IBN)\s*:?\s*(.*)$', lines[0], re.IGNORECASE)
+        if match is None:
+            return None
+        rest = match.group(2)
+        location = _point(rest)
+        if location is not None:
+            rest = _POINT_RE.sub('', rest, count=1)
+        characteristics = [rest] if rest.strip() else []
+        hours = None
+        for line in lines[1:]:
+            if hours is None and _BEACON_HOURS_RE.match(line):
+                hours = line
+            else:
+                characteristics.append(line)
+        text = _cell_text(' '.join(characteristics))
+        if text.endswith('.'):
+            text = text[:-1]
+        return {
+            'type': match.group(1).upper(),
+            'location': location,
+            'characteristics': text,
+            'hours': hours,
+        }
+    return None
+
+
 def _airfield_location(airfield: typing.Any) -> typing.Dict[str, float]:
     """ARP latitude and longitude in decimal degrees from AD 2.2."""
     for row in _airfield_rows(airfield, 'AERODROME GEOGRAPHICAL'):
@@ -690,6 +757,14 @@ def _runway_surface(value: str) -> typing.Optional[str]:
     return None
 
 
+def _runway_bearing(value: str) -> typing.Optional[float]:
+    """The printed true bearing in degrees true, or ``None`` for a dash."""
+    text = _cell_text(value).replace('°', '')
+    if text.upper() in ('', '-', 'NIL'):
+        return None
+    return float(text)
+
+
 def _airfield_runways(airfield: typing.Any) -> typing.List[dict]:
     """AD 2.12 runway rows as printed, with missing values set to ``None``."""
     runways = []
@@ -703,6 +778,8 @@ def _airfield_runways(airfield: typing.Any) -> typing.List[dict]:
             'length_m': length_m,
             'width_m': width_m,
             'surface': _runway_surface(row[3]),
+            'true_bearing_deg': _runway_bearing(row[1]),
+            'threshold': _point(row[4] if len(row) > 4 else ''),
         })
     return runways
 
@@ -724,6 +801,7 @@ def _airfield_record(html: str, source: str) -> dict:
         'elevation_ft': elevation_ft,
         'frequencies': frequencies,
         'runways': _airfield_runways(airfield),
+        'light_beacon': _airfield_light_beacon(airfield),
     }
     aerodrome_type = _airfield_type(airfield)
     if aerodrome_type is not None:
@@ -749,11 +827,12 @@ def export_airfields(
     """
     Export one record per saved AD 2 page, sorted by ICAO code.
 
-    Coordinates are WGS84 decimal degrees, lengths and widths metres and the
-    elevation feet. Frequency strings keep the printed ``xxx.xxx`` form.
-    ``service`` is the AD 2.18 service-designation column carried down over
-    blank rows. A page that cannot be parsed is left out; AD 2 page failures
-    are reported by the AD 2.17 export.
+    Coordinates are WGS84 decimal degrees, lengths and widths metres, the
+    elevation feet and ``true_bearing_deg`` degrees true. Frequency strings
+    keep the printed ``xxx.xxx`` form. ``service`` is the AD 2.18
+    service-designation column carried down over blank rows. A page that
+    cannot be parsed is left out; AD 2 page failures are reported by the
+    AD 2.17 export.
     """
     records = []
     for filename in sorted(pages):
