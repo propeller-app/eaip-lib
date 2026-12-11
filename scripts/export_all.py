@@ -31,16 +31,20 @@ import sys
 
 from eaip import fetch, vfr
 from eaip.export import (AERIAL_SITES_FAILURES_FILE, AERIAL_SITES_FILE,
+                         AERODROME_NAVAIDS_FILE,
+                         AERODROME_NAVAIDS_SKIPPED_FILE,
                          BIRD_AREAS_FAILURES_FILE, BIRD_AREAS_FILE,
                          ENR53_HAZARDS_FAILURES_FILE, ENR53_HAZARDS_FILE,
                          FMC_FAILURES_FILE, FMC_FILE, LARS_FAILURES_FILE,
                          LARS_FILE, MATZ_FAILURES_FILE, MATZ_FILE,
                          MILITARY_ATZ_FAILURES_FILE, MILITARY_ATZ_FILE,
                          NAVAIDS_FILE, NAVAIDS_SKIPPED_FILE,
-                         write_aerial_sites_file, write_airfields_file,
-                         write_airspace_files, write_bird_areas_file,
-                         write_danger_vors_files, write_enr53_hazards_file,
-                         write_fmc_file, write_lars_file, write_matz_file,
+                         write_aerial_sites_file,
+                         write_aerodrome_navaids_file,
+                         write_airfields_file, write_airspace_files,
+                         write_bird_areas_file, write_danger_vors_files,
+                         write_enr53_hazards_file, write_fmc_file,
+                         write_lars_file, write_matz_file,
                          write_military_atzs_file, write_navaids_file)
 
 
@@ -68,6 +72,7 @@ OUTPUT_FILES = (
     'vors.json',
     'vors_skipped.json',
     'navaids.json',
+    'aerodrome_navaids.json',
 )
 AD2_FAILURES_FILE = 'ad2_failures.json'
 ENR_FAILURES_FILE = 'enr_failures.json'
@@ -315,7 +320,8 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     categories are not exported.
 
     :return: ``{'airspaces': ..., 'airfields': [...], 'danger_vors': ...,
-        'navaids': {...}, 'fmcs': [...], 'fmc_failures': [...],
+        'navaids': {...}, 'aerodrome_navaids': {...}, 'fmcs': [...],
+        'fmc_failures': [...],
         'ad2_failures': [...], 'enr_failures': [...], 'lars': {...} or None,
         'lars_error': str or None, 'lars_page': str, 'matz': {...} or None,
         'matz_error': str or None, 'matz_page': str,
@@ -352,6 +358,8 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     danger_vors = write_danger_vors_files(
         documents['ENR-5.1'], documents['ENR-4.1'], str(out_dir))
     navaids = write_navaids_file(documents['ENR-4.1'], str(out_dir))
+    aerodrome_navaids = write_aerodrome_navaids_file(
+        ad2_pages, str(out_dir))
 
     aerial_path = pathlib.Path(pages_dir) / AERIAL_PAGE
     aerial = None
@@ -451,6 +459,7 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         'airfields': airfields,
         'danger_vors': danger_vors,
         'navaids': navaids,
+        'aerodrome_navaids': aerodrome_navaids,
         'aerial_sites': aerial['aerial_sites'] if aerial else None,
         'aerial_site_failures': aerial['failures'] if aerial else [],
         'aerial_sites_error': aerial_error,
@@ -520,6 +529,8 @@ def main(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         'vors.json': len(danger_vors['vors']['vors']),
         'vors_skipped.json': len(danger_vors['vors']['skipped']),
         'navaids.json': len(result['navaids']['navaids']),
+        'aerodrome_navaids.json': len(
+            result['aerodrome_navaids']['navaids']),
     }
     for filename in OUTPUT_FILES:
         print(f'{filename}: {counts[filename]} entries')
@@ -533,6 +544,17 @@ def main(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
                   f'{failure["reason"]}', file=sys.stderr)
     else:
         print(f'{NAVAIDS_SKIPPED_FILE}: not written (0 skipped)')
+
+    aerodrome_navaids = result['aerodrome_navaids']
+    aerodrome_skipped = aerodrome_navaids['skipped']
+    if aerodrome_skipped:
+        print(f'{AERODROME_NAVAIDS_SKIPPED_FILE}: '
+              f'{len(aerodrome_skipped)} failures')
+        for failure in aerodrome_skipped:
+            print(f'  skipped {failure["aerodrome"]} {failure["id"]}: '
+                  f'{failure["reason"]}', file=sys.stderr)
+    else:
+        print(f'{AERODROME_NAVAIDS_SKIPPED_FILE}: not written (0 skipped)')
 
     aerial = result['aerial_sites']
     if aerial is None:

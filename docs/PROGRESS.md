@@ -295,4 +295,11 @@
 - Verify: cache-only `--date 2026-11-26` into `~/caa-map/trial-new/e118-out` gives 2 NDB (HEN 433.500 kHz at 51.759742/-0.790292, WOD 352.000 kHz) and 31 DME, all with a channel, 30 with a paired frequency (LON none), BKY 109Y/116.25, 0 skipped. `vors.json` and `vors_skipped.json` md5-identical to `e117-out`; only `navaids.json` and `obstacles-meta.json`'s generated_at differ across the 30 shared files. Exit 1 is only ABERDEEN CTA 3, Woodvale VFR and MOD PORTON DOWN.
 - Issues: no E118 entry in PLAN.md to tick; NDB `frequency.value` is the printed string ("433.500") to keep trailing zeros, so it is not numeric. No network, no commit.
 
+## 2026-12-11 (E119)
+- Done: `eaip/export.py` adds `export_aerodrome_navaids`/`write_aerodrome_navaids_file`, writing `aerodrome_navaids.json` from the AD 2.19 NDB rows with id, name, type "NDB", aerodrome, location, frequency {value printed string, unit "kHz"}, hours, remarks and source "AD-2.19"; `aerodrome_navaids_skipped.json` is written only when a row cannot be exported. `scripts/export_all.py` calls it after the ENR-4.1 navaids export.
+- Tests: 14 new tests in `tests/test_export_aerodrome_navaids.py` (written first), using the printed EGAC/EGLL rows; full suite 547/547 OK (282 s).
+- Verify: cache-only `--date 2026-11-26` into `~/caa-map/trial-new/e119-out` gives 59 NDBs on 53 aerodromes, every one with a kHz frequency and a location, 0 skipped; EGAC HB 420.000 kHz. AD 2.19's other rows are not exported: ILS/LOC 84, ILS/GP 81, ILS/DME 45, DME 49, VOR/DME 71, VOR 1, TACAN 0, other 0, all 390 with coordinates.
+- Verify: `navaids.json`, `vors.json` and `vors_skipped.json` are byte-identical to `e118-out`; only `obstacles-meta.json`'s generated_at differs across shared files, and `aerodrome_navaids.json` is new. Exit 1 is only ABERDEEN CTA 3, Woodvale VFR and MOD PORTON DOWN.
+- Issues: no E119 entry in PLAN.md to tick. AD 2.19 prints no NDB name, so `name` repeats the ident. No network, no commit.
+
 

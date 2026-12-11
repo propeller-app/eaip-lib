@@ -6,7 +6,8 @@ import pathlib
 import tempfile
 import unittest
 
-from eaip.export import AERIAL_SITES_FAILURES_FILE, AERIAL_SITES_FILE
+from eaip.export import (AERIAL_SITES_FAILURES_FILE, AERIAL_SITES_FILE,
+                         AERODROME_NAVAIDS_FILE)
 from scripts.export_all import OUTPUT_FILES, cli, export_all, main
 
 
@@ -55,7 +56,11 @@ class TestExportAll(unittest.TestCase):
                 self.assertTrue(path.is_file(), filename)
                 value = json.loads(path.read_text(encoding='utf-8'))
                 self.assertIsInstance(value, list, filename)
-                self.assertTrue(value, filename)
+                if filename == AERODROME_NAVAIDS_FILE:
+                    # The AD 2 fixtures (EGKK and EGKR) print no NDB rows.
+                    self.assertEqual(value, [], filename)
+                else:
+                    self.assertTrue(value, filename)
 
     def test_missing_fixture_raises(self):
         with tempfile.TemporaryDirectory() as directory:

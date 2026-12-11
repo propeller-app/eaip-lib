@@ -38,7 +38,12 @@ ENR53_HAZARDS_FILE = 'enr53_hazards.json'
 ENR53_HAZARDS_FAILURES_FILE = 'enr53_hazards_failures.json'
 NAVAIDS_FILE = 'navaids.json'
 NAVAIDS_SKIPPED_FILE = 'navaids_skipped.json'
+AERODROME_NAVAIDS_FILE = 'aerodrome_navaids.json'
+AERODROME_NAVAIDS_SKIPPED_FILE = 'aerodrome_navaids_skipped.json'
 _NAVAID_TYPES = ('NDB', 'DME')
+_AD2_NAVAID_SOURCE = 'AD-2.19'
+_NDB_FREQUENCY_RE = re.compile(
+    r'^(\d+(?:\.\d+)?)\s*(kHz|MHz)$', re.IGNORECASE)
 _LARS_NUMBER = '4.1.6'
 _LARS_HEADERS = ('Unit', 'Position', 'Frequency', 'Service Radius',
                  'Availability')
@@ -2089,6 +2094,147 @@ def write_navaids_file(
               encoding='utf-8') as handle:
         json.dump(result['navaids'], handle, ensure_ascii=False, indent=1)
     skipped_path = os.path.join(out_dir, NAVAIDS_SKIPPED_FILE)
+    if result['skipped']:
+        with open(skipped_path, 'w', encoding='utf-8') as handle:
+            json.dump(result['skipped'], handle, ensure_ascii=False, indent=1)
+    elif os.path.exists(skipped_path):
+        os.remove(skipped_path)
+    return result
+
+
+def _skipped_aerodrome_navaid(
+        icao: str,
+        ident: str,
+        reason: str,
+) -> dict:
+    """One ``aerodrome_navaids_skipped.json`` entry."""
+    return {
+        'id': ident or None,
+        'name': ident or None,
+        'type': 'NDB',
+        'aerodrome': icao,
+        'reason': reason,
+    }
+
+
+def export_aerodrome_navaids(
+        airfields: typing.Iterable[typing.Any],
+        source: str = _AD2_NAVAID_SOURCE,
+) -> typing.Dict[str, typing.List[dict]]:
+    """
+    Export the AD 2.19 NDB rows on saved AD 2 pages.
+
+    AD 2.19 prints the navaid type in the first cell (``NDB (L)`` with the
+    magnetic variation on a second line), then the ident, the frequency, the
+    hours, the coordinates, an elevation and the remarks. Only rows whose
+    type cell starts with ``NDB`` are exported; ILS, LOC, DME and VOR rows
+    are ignored, not skipped. AD 2.19 prints no NDB name, so ``name`` repeats
+    the ident.
+
+    Entry keys are always ``id``, ``name``, ``type``, ``aerodrome``,
+    ``location``, ``frequency``, ``hours``, ``remarks`` and ``source``.
+    ``frequency.value`` is the printed text (``'420.000'``) and its unit is
+    ``'kHz'``. ``hours`` and ``remarks`` are the printed cells, or ``None``
+    when the cell is empty or a dash. ``location`` is WGS84 decimal degrees,
+    ``aerodrome`` the AD 2 page's ICAO code.
+
+    :param airfields: Parsed AD 2 airfields (for example from
+        :func:`eaip.get_airfield_from_raw_html`).
+    :param source: Value for each record's ``source`` field.
+    :return: ``{'navaids': [...], 'skipped': [{'id', 'name', 'type',
+        'aerodrome', 'reason'}]}`` in page and printed order.
+    """
+    result = {'navaids': [], 'skipped': []}
+
+    for airfield in airfields:
+        icao = str(airfield.icao).upper()
+        for row in _airfield_rows(
+                airfield, 'RADIO NAVIGATION AND LANDING AIDS'):
+            if not row or not _cell_text(row[0]).upper().startswith('NDB'):
+                continue
+
+            ident = _cell_text(row[1]) if len(row) > 1 else ''
+            if not ident:
+                result['skipped'].append(_skipped_aerodrome_navaid(
+                    icao, ident, 'missing ident'))
+                continue
+
+            printed = _cell_text(row[2]) if len(row) > 2 else ''
+            frequency = _NDB_FREQUENCY_RE.match(printed)
+            if frequency is None:
+                reason = ('missing frequency' if not printed
+                          else f'unparseable frequency: {printed}')
+                result['skipped'].append(_skipped_aerodrome_navaid(
+                    icao, ident, reason))
+                continue
+            if frequency.group(2).upper() != 'KHZ':
+                result['skipped'].append(_skipped_aerodrome_navaid(
+                    icao, ident,
+                    f'frequency in {frequency.group(2)}, not kHz'))
+                continue
+
+            location = _point(row[4] if len(row) > 4 else '')
+            if location is None:
+                result['skipped'].append(_skipped_aerodrome_navaid(
+                    icao, ident, 'missing location'))
+                continue
+
+            hours = str(row[3]).strip() if len(row) > 3 else ''
+            remarks = str(row[6]).strip() if len(row) > 6 else ''
+            result['navaids'].append({
+                'id': ident,
+                'name': ident,
+                'type': 'NDB',
+                'aerodrome': icao,
+                'location': location,
+                'frequency': {
+                    'value': frequency.group(1),
+                    'unit': 'kHz',
+                },
+                'hours': None if hours in ('', '-') else hours,
+                'remarks': None if remarks in ('', '-') else remarks,
+                'source': source,
+            })
+
+    return result
+
+
+def write_aerodrome_navaids_file(
+        pages: typing.Mapping[str, str],
+        out_dir: str,
+        source: str = _AD2_NAVAID_SOURCE,
+) -> typing.Dict[str, list]:
+    """
+    Parse saved AD 2 pages and write ``aerodrome_navaids.json``.
+
+    A page that cannot be parsed is left out; the AD 2 page failures are
+    reported by the AD 2.17 export. ``aerodrome_navaids_skipped.json`` is
+    written only when an NDB row cannot be exported; otherwise a stale copy
+    is removed. Files use UTF-8 and one-space indentation; the directory is
+    created if needed.
+
+    :param pages: Saved AD 2 pages keyed by filename.
+    :param out_dir: Directory to write the files into.
+    :param source: Value for each record's ``source`` field.
+    :return: ``{'navaids': [...], 'skipped': [...]}`` as from
+        :func:`export_aerodrome_navaids`.
+    """
+    import eaip
+
+    airfields = []
+    for filename in sorted(pages):
+        try:
+            airfields.append(eaip.get_airfield_from_raw_html(
+                pages[filename], _AD2_EAIP_DATE))
+        except Exception:  # noqa: BLE001 - the AD 2.17 export reports failures
+            continue
+
+    result = export_aerodrome_navaids(airfields, source=source)
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, AERODROME_NAVAIDS_FILE), 'w',
+              encoding='utf-8') as handle:
+        json.dump(result['navaids'], handle, ensure_ascii=False, indent=1)
+    skipped_path = os.path.join(out_dir, AERODROME_NAVAIDS_SKIPPED_FILE)
     if result['skipped']:
         with open(skipped_path, 'w', encoding='utf-8') as handle:
             json.dump(result['skipped'], handle, ensure_ascii=False, indent=1)
