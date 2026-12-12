@@ -82,11 +82,14 @@ class Runway:
     @cached_property
     def elevation(self) -> typing.Union[None, int]:
         """
-        The threshold elevation of the runway in feet. ``None`` if not available.
+        The threshold elevation of the runway in whole feet.
+
+        The eAIP prints tenths of a foot; they are rounded half up. ``None``
+        if not available.
         """
         elevation = self.data[5]
-        elevation = re.findall(r'THR (\d+) FT', elevation)
-        return int(elevation[0]) if elevation else None
+        elevation = re.findall(r'THR (\d+(?:\.\d+)?) FT', elevation)
+        return int(float(elevation[0]) + 0.5) if elevation else None
 
     @cached_property
     def papi(self) -> typing.Union[None, str]:

@@ -302,4 +302,10 @@
 - Verify: `navaids.json`, `vors.json` and `vors_skipped.json` are byte-identical to `e118-out`; only `obstacles-meta.json`'s generated_at differs across shared files, and `aerodrome_navaids.json` is new. Exit 1 is only ABERDEEN CTA 3, Woodvale VFR and MOD PORTON DOWN.
 - Issues: no E119 entry in PLAN.md to tick. AD 2.19 prints no NDB name, so `name` repeats the ident. No network, no commit.
 
+## 2026-12-12 (E128)
+- Done: `Runway.elevation` now parses the eAIP's decimal `THR <number> FT` (all 396 cached THR values have one decimal place) and still returns an `int` in feet, rounding halves up; missing THR stays `None`. Type and units are unchanged.
+- Tests: new `tests/test_runway.py` (6 invented-data tests, written first); full suite 553/553 OK (285 s).
+- Verify: cache-only `--date 2026-11-26` to `~/caa-map/trial-new/e128-out/{before,after}`; all 31 data files are byte-identical, only `obstacles-meta.json`'s `generated_at` differs. `Runway.elevation` is not consumed by any export, so `airfields.json` has no runway-elevation field to change; exit 1 is only ABERDEEN CTA 3, Woodvale VFR and MOD PORTON DOWN.
+- Issues: keeping the printed decimal would change the public type from `int` to `float`, so whole-foot rounding was used instead; exporting runway threshold elevation to `airfields.json` would be a separate task. No E128 entry in PLAN.md. No network, no commit.
+
 
