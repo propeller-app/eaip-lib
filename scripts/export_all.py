@@ -290,6 +290,36 @@ def _discard_enr53_hazards_files(out_dir):
         (pathlib.Path(out_dir) / filename).unlink(missing_ok=True)
 
 
+def _enr53_reference_geometries(boundaries):
+    """
+    ENR-5.1 parsed boundaries in ENR-5.3 geometry shape, by ident and name.
+
+    ENR-5.3 ``Same extent as EGD127`` refers to an ENR-5.1 area, so the
+    danger-area geometry is supplied to the ENR-5.3 export.
+    """
+    references = {}
+    for ident, boundary in boundaries.items():
+        circle = boundary.get('circle')
+        if circle is None:
+            geometry = {
+                'shape': 'polygon',
+                'points': [dict(point) for point in boundary['points']],
+            }
+        else:
+            geometry = {
+                'shape': 'circle',
+                'centre': dict(circle['centre']),
+                'radius_nm': circle['radius_nm'],
+                'radius_printed': circle['printed_radius'],
+                'radius_unit': circle['printed_unit'],
+                'boundary': [dict(point) for point in boundary['points']],
+            }
+        references[ident] = geometry
+        if boundary.get('name'):
+            references[boundary['name']] = geometry
+    return references
+
+
 def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
                cache_root=None):
     """
@@ -357,6 +387,8 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     fmc = write_fmc_file(ad2_pages, str(out_dir))
     danger_vors = write_danger_vors_files(
         documents['ENR-5.1'], documents['ENR-4.1'], str(out_dir))
+    enr53_references = _enr53_reference_geometries(
+        danger_vors['boundaries'])
     navaids = write_navaids_file(documents['ENR-4.1'], str(out_dir))
     aerodrome_navaids = write_aerodrome_navaids_file(
         ad2_pages, str(out_dir))
@@ -394,7 +426,8 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         try:
             enr53 = write_enr53_hazards_file(
                 enr53_path.read_text(encoding='utf-8'), str(out_dir),
-                source=(f'ENR-5.3 {date}' if date else 'ENR-5.3'))
+                source=(f'ENR-5.3 {date}' if date else 'ENR-5.3'),
+                references=enr53_references)
         except ValueError as error:
             enr53_error = str(error)
     if enr53 is None:

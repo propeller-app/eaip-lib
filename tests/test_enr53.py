@@ -50,6 +50,30 @@ def _row(name, boundary, upper=('2000', 'FT', 'ALT'),
     )
 
 
+# Invented target geometry for ``Same extent as EGD127``.
+REFERENCE_GEOMETRY = {
+    'shape': 'polygon',
+    'points': [
+        {'lat': 51.1, 'lng': -1.1},
+        {'lat': 51.1, 'lng': -2.1},
+        {'lat': 51.2, 'lng': -2.1},
+        {'lat': 51.1, 'lng': -1.1},
+    ],
+}
+
+
+def _reference_record(name, boundary):
+    return {
+        'row': 1,
+        'row_id': None,
+        'name': name,
+        'category': 'laser_site',
+        'boundary_text': boundary,
+        'limits': {},
+        'remarks': None,
+    }
+
+
 # Invented data only. Three charted categories, one laser row that can only be
 # printed as "Same extent as ..." and one uncharted small-arms row that must
 # not be exported.
@@ -166,6 +190,38 @@ class TestExportEnr53Hazards(unittest.TestCase):
         self.assertEqual([failure['name'] for failure in failures],
                          ['TEST LASER SITE REFERENCE'])
 
+    def test_same_extent_reference_uses_given_geometry(self):
+        records, _ = parse_enr53(ENR53_HTML)
+        hazards, failures = export_enr53_hazards(
+            records, references={'EGD127': REFERENCE_GEOMETRY})
+        by_name = {hazard['name']: hazard for hazard in hazards}
+        self.assertEqual(by_name['TEST LASER SITE REFERENCE']['geometry'],
+                         REFERENCE_GEOMETRY)
+        self.assertEqual(failures, [])
+
+    def test_missing_same_extent_target_is_a_failure(self):
+        records, _ = parse_enr53(ENR53_HTML)
+        _, failures = export_enr53_hazards(records)
+        self.assertEqual([failure['name'] for failure in failures],
+                         ['TEST LASER SITE REFERENCE'])
+        self.assertIn('no record with that name', failures[0]['reason'])
+
+    def test_same_extent_chain_and_missing_target(self):
+        records = [
+            _reference_record('CHAIN A', 'Same extent as CHAIN B'),
+            _reference_record('CHAIN B', 'Same extent as EGD127'),
+            _reference_record('MISSING', 'Same extent as NOWHERE'),
+        ]
+        hazards, failures = export_enr53_hazards(
+            records, references={'EGD127': REFERENCE_GEOMETRY})
+        self.assertEqual([hazard['name'] for hazard in hazards],
+                         ['CHAIN A', 'CHAIN B'])
+        for hazard in hazards:
+            self.assertEqual(hazard['geometry'], REFERENCE_GEOMETRY)
+        self.assertEqual([failure['name'] for failure in failures],
+                         ['MISSING'])
+        self.assertIn('no record with that name', failures[0]['reason'])
+
     def test_export_fields(self):
         records, _ = parse_enr53(ENR53_HTML)
         hazards, _ = export_enr53_hazards(records, source='ENR-5.3 test')
@@ -195,6 +251,17 @@ class TestExportEnr53Hazards(unittest.TestCase):
             self.assertEqual(failures, result['failures'])
             self.assertIn('geometry failed to parse',
                           result['failures'][0]['reason'])
+
+    def test_write_hazards_resolves_references(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = write_enr53_hazards_file(
+                ENR53_HTML, directory,
+                references={'EGD127': REFERENCE_GEOMETRY})
+            self.assertEqual(len(result['enr53_hazards']), 5)
+            self.assertEqual(result['failures'], [])
+            self.assertIn(
+                'TEST LASER SITE REFERENCE',
+                [hazard['name'] for hazard in result['enr53_hazards']])
 
 
 class TestExportAllEnr53Hazards(unittest.TestCase):
@@ -230,8 +297,12 @@ class TestExportAllEnr53Hazards(unittest.TestCase):
                     contextlib.redirect_stderr(io.StringIO()):
                 result = export_all(out_dir=out, fixtures_dir=FIXTURES,
                                     pages_dir=pages)
-            self.assertEqual(len(result['enr53_hazards']), 4)
-            self.assertEqual(len(result['enr53_hazard_failures']), 1)
+            self.assertEqual(len(result['enr53_hazards']), 5)
+            self.assertEqual(len(result['enr53_hazard_failures']), 0)
+            reference = next(
+                hazard for hazard in result['enr53_hazards']
+                if hazard['name'] == 'TEST LASER SITE REFERENCE')
+            self.assertEqual(reference['geometry']['shape'], 'polygon')
             self.assertTrue(
                 (pathlib.Path(out) / ENR53_HAZARDS_FILE).is_file())
             self.assertTrue(

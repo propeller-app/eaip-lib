@@ -308,4 +308,10 @@
 - Verify: cache-only `--date 2026-11-26` to `~/caa-map/trial-new/e128-out/{before,after}`; all 31 data files are byte-identical, only `obstacles-meta.json`'s `generated_at` differs. `Runway.elevation` is not consumed by any export, so `airfields.json` has no runway-elevation field to change; exit 1 is only ABERDEEN CTA 3, Woodvale VFR and MOD PORTON DOWN.
 - Issues: keeping the printed decimal would change the public type from `int` to `float`, so whole-foot rounding was used instead; exporting runway threshold elevation to `airfields.json` would be a separate task. No E128 entry in PLAN.md. No network, no commit.
 
+## 2026-12-12 (E133)
+- Done: ENR-5.3 `Same extent as <target>` records now copy the target's geometry. The ENR-5.3 export receives the parsed ENR-5.1 boundaries keyed by ident and name; MOD PORTON DOWN now uses EGD127's 8-point polygon instead of failing. Missing targets, parse failures and cycles still fail. ENR-5.3 has no other same-extent records.
+- Tests: 4 new invented-data tests in `tests/test_enr53.py` (written first; 3 errors/1 failure before); full suite 557/557 OK (284 s).
+- Verify: cache-only `--date 2026-11-26` to `~/caa-map/trial-new/e133-out/{before,after}`; 29 files byte-identical, `obstacles-meta.json` differs only in `generated_at`, `enr53_hazards.json` gains MOD PORTON DOWN (94 -> 95), `enr53_hazards_failures.json` loses it (1 -> 0). Exit 1 now only Woodvale and ABERDEEN CTA 3.
+- Issues: Woodvale VFR `121` is left failing: the source NAV row has FREQ `121`, but there is no cached AD 2 EGOW page and cached ENR-5.5/2.2 print Woodvale Radio channel 121.005, contradicting 121.000. No E133 entry in PLAN.md. No network, no commit.
+
 

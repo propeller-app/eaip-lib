@@ -1949,7 +1949,9 @@ def write_danger_vors_files(enr51_html: str, enr41_html: str,
     :param enr51_html: The eAIP ENR-5.1 HTML document.
     :param enr41_html: The eAIP ENR-4.1 HTML document.
     :param out_dir: Directory to write the four files into.
-    :return: ``{'danger': export_danger(...), 'vors': export_vors(...)}``.
+    :return: ``{'danger': export_danger(...), 'vors': export_vors(...),
+        'boundaries': parse_enr51_boundaries(...)[0]}``. The boundaries are
+        kept so callers can resolve cross-page same-extent references.
     :raises ValueError: If a boundary fails to parse, or a record is invalid.
     """
     danger_records = parse_enr51(enr51_html)
@@ -1972,7 +1974,7 @@ def write_danger_vors_files(enr51_html: str, enr41_html: str,
         with open(os.path.join(out_dir, filename), 'w',
                   encoding='utf-8') as handle:
             json.dump(value, handle, ensure_ascii=False, indent=1)
-    return {'danger': danger, 'vors': vors}
+    return {'danger': danger, 'vors': vors, 'boundaries': boundaries}
 
 
 def _skipped_navaid(record: typing.Mapping[str, typing.Any],
@@ -2436,9 +2438,24 @@ def write_bird_areas_file(
     return {'bird_areas': areas, 'failures': failures}
 
 
+_SAME_EXTENT_RE = re.compile(
+    r'^Same extent as (?P<target>.+?)\.?$', re.IGNORECASE)
+
+
+def _same_extent_target(record: typing.Mapping[str, typing.Any]
+                        ) -> typing.Optional[str]:
+    """The target name in a ``Same extent as <target>`` record, or None."""
+    text = re.sub(r'\s+', ' ', record.get('boundary_text') or '').strip()
+    if text.endswith('.'):
+        text = text[:-1].rstrip()
+    match = _SAME_EXTENT_RE.match(text)
+    return match.group('target').strip() if match else None
+
+
 def export_enr53_hazards(
         records: typing.Iterable[typing.Mapping[str, typing.Any]],
         source: str = 'ENR-5.3',
+        references: typing.Optional[typing.Mapping[str, dict]] = None,
 ) -> typing.Tuple[typing.List[dict], typing.List[dict]]:
     """
     Export the ENR-5.3 categories the chart legend shows.
@@ -2449,8 +2466,17 @@ def export_enr53_hazards(
     cannot be parsed is returned as a failure instead of being silently
     dropped or guessed.
 
+    ``Same extent as <target>`` records copy the target's geometry.
+    References are resolved after every direct parse, so chains work whatever
+    their order; a missing target, a target that failed to parse or a cycle
+    stays a failure. ``references`` supplies geometry for targets outside this
+    page (the ENR-5.3 export passes the parsed ENR-5.1 areas keyed by both
+    ident and name). Local records take precedence over supplied references.
+
     :param records: Records from :func:`eaip.enr53.parse_enr53`.
     :param source: Value for each record's ``source`` field.
+    :param references: Geometry by target ident/name for records on another
+        page, already in the shape described below.
     :return: ``(hazards, failures)`` in document order. A hazard has ``name``,
         ``category``, ``geometry``, ``upper_limit``, ``lower_limit``,
         ``remarks`` and ``source``. Circle and limit shapes match
@@ -2459,28 +2485,70 @@ def export_enr53_hazards(
         and altitudes feet with the printed reference code. A failure has
         ``row``, ``row_id``, ``name`` and ``reason``.
     """
+    records = list(records)
+    references = dict(references or {})
+    charted = tuple(CHARTED_CATEGORIES)
+
+    geometries = {}
+    errors = {}
+    wanted = {}
+    for record in records:
+        target = _same_extent_target(record)
+        if target is not None:
+            wanted[record['name']] = target
+            continue
+        try:
+            geometries[record['name']] = parse_enr53_geometry(record)
+        except (BoundaryError, ValueError, KeyError) as error:
+            errors[record['name']] = str(error)
+
+    for name, geometry in references.items():
+        geometries.setdefault(name, geometry)
+
+    while wanted:
+        progressed = False
+        for name, target in list(wanted.items()):
+            if target in geometries:
+                geometries[name] = geometries[target]
+                del wanted[name]
+                progressed = True
+            elif target in errors:
+                errors[name] = (
+                    f'Same extent as {target!r}: target record failed to parse '
+                    f'({errors[target]})')
+                del wanted[name]
+                progressed = True
+        if not progressed:
+            for name, target in wanted.items():
+                if target in wanted:
+                    errors[name] = (
+                        f'Same extent as {target!r}: circular same-extent '
+                        f'reference')
+                else:
+                    errors[name] = (
+                        f'Same extent as {target!r}: no record with that name')
+            break
+
     hazards = []
     failures = []
-    charted = tuple(CHARTED_CATEGORIES)
     for record in records:
         if record.get('category') not in charted:
             continue
-        try:
-            geometry = parse_enr53_geometry(record)
-        except (BoundaryError, ValueError, KeyError) as error:
+        name = record['name']
+        if name in errors:
             failures.append({
                 'row': record.get('row'),
                 'row_id': record.get('row_id'),
-                'name': record['name'],
-                'reason': f'geometry failed to parse: {error}',
+                'name': name,
+                'reason': f'geometry failed to parse: {errors[name]}',
             })
             continue
 
         limits = record.get('limits') or {}
         hazards.append({
-            'name': record['name'],
+            'name': name,
             'category': record['category'],
-            'geometry': geometry,
+            'geometry': geometries[name],
             'upper_limit': _aerial_limit(limits.get('upper')),
             'lower_limit': _aerial_limit(limits.get('lower')),
             'remarks': record.get('remarks'),
@@ -2494,6 +2562,7 @@ def write_enr53_hazards_file(
         html: str,
         out_dir: str,
         source: str = 'ENR-5.3',
+        references: typing.Optional[typing.Mapping[str, dict]] = None,
 ) -> typing.Dict[str, list]:
     """
     Parse ENR-5.3 and write ``enr53_hazards.json`` plus its failures sidecar.
@@ -2504,12 +2573,15 @@ def write_enr53_hazards_file(
     :param html: The eAIP ENR-5.3 HTML document.
     :param out_dir: Directory to write the files into.
     :param source: Value for each record's ``source`` field.
+    :param references: Geometry by ident/name for same-extent targets on
+        another page, as for :func:`export_enr53_hazards`.
     :return: ``{'enr53_hazards': [...], 'failures': [...]}`` as from
         :func:`export_enr53_hazards`, with parse failures included in
         ``failures``.
     """
     records, parse_failures = parse_enr53(html)
-    hazards, export_failures = export_enr53_hazards(records, source=source)
+    hazards, export_failures = export_enr53_hazards(
+        records, source=source, references=references)
     failures = parse_failures + export_failures
     os.makedirs(out_dir, exist_ok=True)
     for filename, value in ((ENR53_HAZARDS_FILE, hazards),
