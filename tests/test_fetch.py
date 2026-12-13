@@ -27,7 +27,10 @@ VALID_BODY = {
     'ENR-1.6': b'<html><div id="ENR-1.6">RADAR</div></html>',
     'ENR-2.1': b'<html><div id="ENR-2.1">CTR</div></html>',
     'ENR-2.2': b'<html><div id="ENR-2.2">MATZ</div></html>',
+    'ENR-3.1': b'<html><div id="ENR-3.1">ROUTES</div></html>',
+    'ENR-3.2': b'<html><div id="ENR-3.2">RNAV</div></html>',
     'ENR-4.1': b'<html><div id="ENR-4.1">VOR</div></html>',
+    'ENR-4.4': b'<html><div id="ENR-4.4">POINTS</div></html>',
     'ENR-5.1': b'<html><div id="ENR-5.1">DANGER</div></html>',
     'ENR-5.2': b'<html><div id="ENR-5.2">MILITARY</div></html>',
     'ENR-5.3': b'<html><div id="ENR-5.3">DANGER</div></html>',
@@ -129,10 +132,12 @@ class TestUrlsAndDates(unittest.TestCase):
             urls['ENR-2.2'],
             'https://www.aurora.nats.co.uk/htmlAIP/Publications/'
             '2026-11-26-AIRAC/html/eAIP/EG-ENR-2.2-en-GB.html')
-        self.assertEqual(
-            urls['ENR-4.1'],
-            'https://www.aurora.nats.co.uk/htmlAIP/Publications/'
-            '2026-11-26-AIRAC/html/eAIP/EG-ENR-4.1-en-GB.html')
+        for page in ('ENR-3.1', 'ENR-3.2', 'ENR-4.1', 'ENR-4.4'):
+            with self.subTest(page=page):
+                self.assertEqual(
+                    urls[page],
+                    'https://www.aurora.nats.co.uk/htmlAIP/Publications/'
+                    f'2026-11-26-AIRAC/html/eAIP/EG-{page}-en-GB.html')
         self.assertEqual(
             urls['ENR-5.1'],
             'https://www.aurora.nats.co.uk/htmlAIP/Publications/'
@@ -151,6 +156,14 @@ class TestUrlsAndDates(unittest.TestCase):
 
     def test_enr_pages_include_enr_5_2_5_3_5_5_and_5_6(self):
         for page in ('ENR-5.2', 'ENR-5.3', 'ENR-5.5', 'ENR-5.6'):
+            with self.subTest(page=page):
+                self.assertIn(page, fetch.ENR_PAGES)
+                self.assertEqual(fetch.page_filename(page), f'EG-{page}.html')
+
+    def test_enr_pages_include_the_reporting_point_pages(self):
+        # ENR 4.4 is the name-code list; ENR 3.1/3.2 carry the route points
+        # and their coordinates.
+        for page in ('ENR-3.1', 'ENR-3.2', 'ENR-4.4'):
             with self.subTest(page=page):
                 self.assertIn(page, fetch.ENR_PAGES)
                 self.assertEqual(fetch.page_filename(page), f'EG-{page}.html')
@@ -193,8 +206,9 @@ class TestUrlsAndDates(unittest.TestCase):
 
     def test_cache_filenames_match_fixtures(self):
         self.assertEqual(fetch.page_filename('menu'), 'EG-menu-en-GB.html')
-        for page in ('ENR-1.6', 'ENR-2.1', 'ENR-2.2', 'ENR-4.1', 'ENR-5.1',
-                     'ENR-5.2', 'ENR-5.3', 'ENR-5.5', 'ENR-5.6'):
+        for page in ('ENR-1.6', 'ENR-2.1', 'ENR-2.2', 'ENR-3.1', 'ENR-3.2',
+                     'ENR-4.1', 'ENR-4.4', 'ENR-5.1', 'ENR-5.2', 'ENR-5.3',
+                     'ENR-5.5', 'ENR-5.6'):
             with self.subTest(page=page):
                 self.assertEqual(fetch.page_filename(page), f'EG-{page}.html')
         self.assertEqual(fetch.page_filename('AD-2.EGKR'),
@@ -237,7 +251,8 @@ class TestFixtureValidityGate(unittest.TestCase):
                     self.assertFalse(fetch.looks_like_page(other, body))
 
     def test_new_enr_pages_pass_their_own_check_and_fail_others(self):
-        pages = ('ENR-5.2', 'ENR-5.3', 'ENR-5.5', 'ENR-5.6')
+        pages = ('ENR-3.1', 'ENR-3.2', 'ENR-4.4',
+                 'ENR-5.2', 'ENR-5.3', 'ENR-5.5', 'ENR-5.6')
         for own in pages:
             body = VALID_BODY[own]
             with self.subTest(page=own):
@@ -315,8 +330,8 @@ class TestCache(unittest.TestCase):
             self.assertEqual(path.read_bytes(), VALID_BODY['ENR-2.1'])
 
     def test_existing_enr_cache_hits_survive_adding_optional_pages(self):
-        missing = ('ENR-1.6', 'ENR-2.2', 'ENR-5.2', 'ENR-5.3',
-                   'ENR-5.5', 'ENR-5.6')
+        missing = ('ENR-1.6', 'ENR-2.2', 'ENR-3.1', 'ENR-3.2', 'ENR-4.4',
+                   'ENR-5.2', 'ENR-5.3', 'ENR-5.5', 'ENR-5.6')
         with TemporaryCache() as root:
             for page in ('ENR-2.1', 'ENR-4.1', 'ENR-5.1'):
                 write_cache(root, page, VALID_BODY[page])

@@ -315,3 +315,15 @@
 - Issues: Woodvale VFR `121` is left failing: the source NAV row has FREQ `121`, but there is no cached AD 2 EGOW page and cached ENR-5.5/2.2 print Woodvale Radio channel 121.005, contradicting 121.000. No E133 entry in PLAN.md. No network, no commit.
 
 
+
+## 2026-12-12 (E136)
+- Done: audited every ABN/IBN mention in the 116 cached AD 2 pages against the E117 beacon extraction. 29 beacons (19 ABN, 10 IBN) all extracted; 78 cells print "-" and 9 pages print an empty AD 2.15 table. No misses and no wrong inclusions, so no code or test change was made.
+- Verify: "not available"/"U/S"/"unserviceable" in AD 2.15 belong to taxiway/secondary-power rows (EGKA, EGPO, EGSH), never a beacon row; obstacle/hazard beacons (EGHA 2.10/2.20, EGKK 2.20) and RTILS are correctly not beacons. Full suite 557/557 OK (279 s).
+- Verify: cache-only `--date 2026-11-26` to `~/caa-map/trial-new/e136-out/{before,after}`; no record changed (only `obstacles-meta.json` `generated_at`), `airfields.json` has the same 29 beacons with hours only on EGHI/EGKR/EGNO. Exit 1 is only ABERDEEN CTA 3 and Woodvale VFR.
+- Issues: EGAE/EGBJ/EGBP narrative hour lines stay in characteristics (known narrow E117 rule); EGBN prints no beacon coordinate; EGKH's `<br/>` join drops a space in characteristics. All judgement calls, reported in `~/caa-map/trial-new/e136.txt`, none changed. No E136 entry in PLAN.md. No network, no commit.
+
+## 2026-12-13 (E140)
+- Done: added ENR-3.1, ENR-3.2 and ENR-4.4 to `eaip.fetch.ENR_PAGES`, with URL constants and `page_url` entries. ENR 4.4 is the menu's name-code designators for significant points; ENR 3.1/3.2 are the conventional/area-navigation route tables expected to carry their coordinates. No parser or export; VRPs untouched.
+- Tests: tests written first in `tests/test_fetch.py` and `tests/test_fetch_cli.py` (new page URLs/filenames/validity gate and CLI planning); full suite 558/558 OK (287 s).
+- Verify: cache-only `--date 2026-11-26 --dry-run --pages enr` reports 9 cached and would fetch the 3 new pages only. No network, no commit.
+- Issues: ENR-3.3 OTHER ROUTES and ENR-3.4 EN-ROUTE HOLDING were considered but not added; ENR-3.3 may list further route points, so add it only if the parser finds points missing. No E140 entry in PLAN.md.

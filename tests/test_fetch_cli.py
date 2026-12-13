@@ -148,7 +148,8 @@ class TestFetchCli(unittest.TestCase):
         self.assertIn('ENR-1.6: fetched', out)
         self.assertIn('ENR-2.1: fetched', out)
         self.assertIn('ENR-2.2: fetched', out)
-        for page in ('ENR-5.2', 'ENR-5.3', 'ENR-5.5', 'ENR-5.6'):
+        for page in ('ENR-3.1', 'ENR-3.2', 'ENR-4.4',
+                     'ENR-5.2', 'ENR-5.3', 'ENR-5.5', 'ENR-5.6'):
             self.assertIn(f'{page}: fetched', out)
 
     def test_menu_is_fetched_first_then_enr_then_sorted_ad2(self):
@@ -256,12 +257,15 @@ class TestFetchCli(unittest.TestCase):
         self.assertEqual(before, after)
         self.assertIn('menu: cached', out)
         self.assertIn('cached: 2', out)
-        self.assertIn(f'would fetch: {len(fetch.ENR_PAGES) + 1}', out)
+        pages = (['menu'] + list(fetch.ENR_PAGES)
+                 + ['AD-2.EGKK', 'AD-2.EGKR'])
+        would_fetch = [page for page in pages
+                       if page not in ('menu', 'ENR-2.1')]
+        self.assertIn(f'would fetch: {len(would_fetch)}', out)
         self.assertIn(fetch.page_url('menu', AIRAC_DATE), out)
-        for page in ('ENR-1.6', 'ENR-4.1', 'ENR-5.1',
-                     'ENR-5.2', 'ENR-5.3', 'ENR-5.5', 'ENR-5.6',
-                     'AD-2.EGKK', 'AD-2.EGKR'):
+        for page in would_fetch[:10]:
             self.assertIn(fetch.page_url(page, AIRAC_DATE), out)
+        self.assertIn(f'... and {len(would_fetch) - 10} more', out)
 
     def test_dry_run_with_icao_never_lists_the_menu(self):
         with TemporaryCache() as root:
@@ -273,12 +277,13 @@ class TestFetchCli(unittest.TestCase):
         self.assertEqual(sleeper.calls, [])
         self.assertEqual(code, 0)
         self.assertIn('cached: 1', out)
-        self.assertIn(f'would fetch: {len(fetch.ENR_PAGES) + 1}', out)
+        pages = list(fetch.ENR_PAGES) + ['AD-2.EGKA', 'AD-2.EGKK']
+        would_fetch = [page for page in pages if page != 'ENR-2.1']
+        self.assertIn(f'would fetch: {len(would_fetch)}', out)
         self.assertNotIn(fetch.page_url('menu', AIRAC_DATE), out)
-        for page in ('ENR-1.6', 'ENR-4.1', 'ENR-5.1',
-                     'ENR-5.2', 'ENR-5.3', 'ENR-5.5', 'ENR-5.6',
-                     'AD-2.EGKA', 'AD-2.EGKK'):
+        for page in would_fetch[:10]:
             self.assertIn(fetch.page_url(page, AIRAC_DATE), out)
+        self.assertIn(f'... and {len(would_fetch) - 10} more', out)
 
     def test_failure_file_lists_every_failure_from_the_run(self):
         with TemporaryCache() as root:
@@ -297,7 +302,7 @@ class TestFetchCli(unittest.TestCase):
                  / 'fetch_failures.json').read_text(encoding='utf-8'))
         self.assertEqual(code, 1)
         self.assertEqual([entry['page'] for entry in failures['failures']],
-                         ['ENR-1.6', 'ENR-2.1', 'ENR-2.2', 'ENR-4.1'])
+                         ['ENR-1.6', 'ENR-2.1', 'ENR-2.2', 'ENR-3.1'])
 
     def test_delay_below_one_second_is_a_bad_argument(self):
         with TemporaryCache() as root:

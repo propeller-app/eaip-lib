@@ -5,10 +5,10 @@ It is deliberately synchronous and offline-testable: :func:`fetch_pages` takes
 an injectable ``opener`` and ``sleep`` so tests never touch the network.
 
 Pages are named by strings: ``menu``, ``ENR-1.6``, ``ENR-2.1``,
-``ENR-2.2``, ``ENR-4.1``, ``ENR-5.1``, ``ENR-5.2``, ``ENR-5.3``,
-``ENR-5.5``, ``ENR-5.6`` and ``AD-2.<ICAO>``. Cache filenames
-match the saved fixtures, for example ``EG-AD-2.EGKR.html`` and
-``EG-ENR-2.1.html``.
+``ENR-2.2``, ``ENR-3.1``, ``ENR-3.2``, ``ENR-4.1``, ``ENR-4.4``,
+``ENR-5.1``, ``ENR-5.2``, ``ENR-5.3``, ``ENR-5.5``, ``ENR-5.6`` and
+``AD-2.<ICAO>``. Cache filenames match the saved fixtures, for example
+``EG-AD-2.EGKR.html`` and ``EG-ENR-2.1.html``.
 """
 
 import datetime
@@ -35,8 +35,17 @@ ENR16_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/e
 ENR22_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-ENR-2.2-en-GB.html'
 """URL format for the ENR-2.2 military aerodrome traffic zones page; ``{0}`` is the date."""
 
+ENR31_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-ENR-3.1-en-GB.html'
+"""URL format for the ENR-3.1 conventional navigation routes page; ``{0}`` is the date."""
+
+ENR32_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-ENR-3.2-en-GB.html'
+"""URL format for the ENR-3.2 area navigation routes page; ``{0}`` is the date."""
+
 ENR41_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-ENR-4.1-en-GB.html'
 """URL format for the ENR-4.1 radio navigation aids page; ``{0}`` is the date."""
+
+ENR44_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-ENR-4.4-en-GB.html'
+"""URL format for the ENR-4.4 significant point name-code designators page; ``{0}`` is the date."""
 
 ENR51_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-ENR-5.1-en-GB.html'
 """URL format for the ENR-5.1 prohibited/restricted/danger areas page; ``{0}`` is the date."""
@@ -62,8 +71,9 @@ HTTP_TIMEOUT = 60.0
 MAX_CONSECUTIVE_FAILURES = 5
 """Abort after this many consecutive failed live requests."""
 
-ENR_PAGES = ('ENR-1.6', 'ENR-2.1', 'ENR-2.2', 'ENR-4.1', 'ENR-5.1',
-             'ENR-5.2', 'ENR-5.3', 'ENR-5.5', 'ENR-5.6')
+ENR_PAGES = ('ENR-1.6', 'ENR-2.1', 'ENR-2.2', 'ENR-3.1', 'ENR-3.2',
+             'ENR-4.1', 'ENR-4.4', 'ENR-5.1', 'ENR-5.2', 'ENR-5.3',
+             'ENR-5.5', 'ENR-5.6')
 """ENR pages fetched by name; filenames are ``EG-<page>.html``."""
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -154,8 +164,14 @@ def page_url(
         return EAIP_AIRSPACES_URL.format(date_text)
     if page == 'ENR-2.2':
         return ENR22_URL.format(date_text)
+    if page == 'ENR-3.1':
+        return ENR31_URL.format(date_text)
+    if page == 'ENR-3.2':
+        return ENR32_URL.format(date_text)
     if page == 'ENR-4.1':
         return ENR41_URL.format(date_text)
+    if page == 'ENR-4.4':
+        return ENR44_URL.format(date_text)
     if page == 'ENR-5.1':
         return ENR51_URL.format(date_text)
     if page == 'ENR-5.2':
