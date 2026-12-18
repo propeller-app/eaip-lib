@@ -56,11 +56,7 @@ class TestExportAll(unittest.TestCase):
                 self.assertTrue(path.is_file(), filename)
                 value = json.loads(path.read_text(encoding='utf-8'))
                 self.assertIsInstance(value, list, filename)
-                if filename == AERODROME_NAVAIDS_FILE:
-                    # The AD 2 fixtures (EGKK and EGKR) print no NDB rows.
-                    self.assertEqual(value, [], filename)
-                else:
-                    self.assertTrue(value, filename)
+                self.assertTrue(value, filename)
 
     def test_missing_fixture_raises(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -49,20 +49,21 @@ class TestExportAirspaces(unittest.TestCase):
         # CTA 379 records + 3 second bands (NORTH SEA CTA 1/2/3) = 382.
         # TMA 33 records + 6 second bands (MANCHESTER TMA 1 and
         # SCOTTISH TMA 1-5) = 39. CTR 1 record + 0 = 1.
-        # FIR 3 + UIR 2 + OCA 1 = 6 skipped records.
+        # LONDON/SCOTTISH FIR and UIR are exported; SHANWICK OCEANIC FIR
+        # and SHANWICK OCEANIC CONTROL AREA (OCA) stay skipped.
         self.assertEqual(len(self.records), 419)
         self.assertEqual(self.failed, [])
         self.assertEqual(len(self.exported['ctas']), 382)
         self.assertEqual(len(self.exported['ctrs']), 1)
         self.assertEqual(len(self.exported['tma']), 39)
-        self.assertEqual(len(self.exported['skipped']), 6)
+        self.assertEqual(len(self.exported['fir_uir']), 4)
+        self.assertEqual(len(self.exported['skipped']), 2)
         self.assertEqual(len(self.entries()), 422)
 
     def test_skipped_records(self):
         self.assertEqual(
             [entry['name'] for entry in self.exported['skipped']],
-            ['LONDON FIR', 'SCOTTISH FIR', 'SHANWICK OCEANIC FIR',
-             'LONDON UIR', 'SCOTTISH UIR',
+            ['SHANWICK OCEANIC FIR',
              'SHANWICK OCEANIC CONTROL AREA (OCA)'])
         for entry in self.exported['skipped']:
             self.assertEqual(set(entry), {'name', 'reason'})
@@ -147,12 +148,50 @@ class TestExportAirspaces(unittest.TestCase):
         self.assertEqual(entry['upper_limit'], 'FL195')
         self.assertEqual(entry['lower_limit'], '2500 FT ALT')
 
+    def test_fir_uir_records(self):
+        entries = self.exported['fir_uir']
+        self.assertEqual(
+            [entry['name'] for entry in entries],
+            ['LONDON FIR', 'SCOTTISH FIR', 'LONDON UIR', 'SCOTTISH UIR'])
+        for entry in entries:
+            self.assertEqual(set(entry), KEYS)
+            self.assertEqual(entry['source'], 'ENR-2.1')
+            self.assertIn(entry['_class'], 'ABCDEFG')
+            self.assertEqual(entry['band_index'], 0)
+            self.assertTrue(entry['boundary'])
+            self.assertEqual(entry['boundary'][0], entry['boundary'][-1])
+            for point in entry['boundary']:
+                self.assertEqual(set(point), {'lat', 'lng'})
+                self.assertIsInstance(point['lat'], float)
+                self.assertIsInstance(point['lng'], float)
+        by_name = {entry['name']: entry for entry in entries}
+        self.assertEqual(by_name['LONDON FIR']['upper_limit'], 'FL245')
+        self.assertEqual(by_name['LONDON FIR']['lower_limit'], 'FL195')
+        self.assertEqual(by_name['LONDON FIR']['_class'], 'C')
+        self.assertEqual(by_name['SCOTTISH FIR']['upper_limit'], 'FL245')
+        self.assertEqual(by_name['SCOTTISH FIR']['lower_limit'], 'FL195')
+        self.assertEqual(by_name['SCOTTISH FIR']['_class'], 'C')
+        self.assertEqual(by_name['LONDON UIR']['upper_limit'], 'FL660')
+        self.assertEqual(by_name['LONDON UIR']['lower_limit'], 'FL245')
+        self.assertEqual(by_name['LONDON UIR']['_class'], 'C')
+        self.assertEqual(by_name['SCOTTISH UIR']['upper_limit'], 'FL660')
+        self.assertEqual(by_name['SCOTTISH UIR']['lower_limit'], 'FL245')
+        self.assertEqual(by_name['SCOTTISH UIR']['_class'], 'C')
+        self.assertEqual(by_name['LONDON UIR']['boundary'],
+                         by_name['LONDON FIR']['boundary'])
+        self.assertEqual(by_name['SCOTTISH UIR']['boundary'],
+                         by_name['SCOTTISH FIR']['boundary'])
+        skipped = {entry['name'] for entry in self.exported['skipped']}
+        for name in ('LONDON FIR', 'SCOTTISH FIR', 'LONDON UIR', 'SCOTTISH UIR'):
+            self.assertNotIn(name, skipped)
+
     def test_write_files_round_trip(self):
         with tempfile.TemporaryDirectory() as directory:
             result = write_airspace_files(self.html, directory)
             self.assertEqual(result, self.exported)
             expected = {'ctas': 'ctas.json', 'ctrs': 'ctrs.json',
-                        'tma': 'tma.json', 'skipped': 'skipped_airspaces.json'}
+                        'tma': 'tma.json', 'fir_uir': 'fir_uir.json',
+                        'skipped': 'skipped_airspaces.json'}
             for key, filename in expected.items():
                 with open(pathlib.Path(directory) / filename,
                           encoding='utf-8') as handle:

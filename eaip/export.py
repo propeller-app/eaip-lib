@@ -21,9 +21,12 @@ from eaip.enr56 import parse_enr56, parse_enr56_geometry
 
 _SOURCE = 'ENR-2.1'
 _KEYWORDS = ('TMA', 'CTR', 'CTA')
-_TARGETS = {'TMA': 'tma', 'CTR': 'ctrs', 'CTA': 'ctas'}
+_TARGETS = {'TMA': 'tma', 'CTR': 'ctrs', 'CTA': 'ctas',
+            'FIR_UIR': 'fir_uir'}
 _FILES = (('ctas', 'ctas.json'), ('ctrs', 'ctrs.json'),
-          ('tma', 'tma.json'), ('skipped', 'skipped_airspaces.json'))
+          ('tma', 'tma.json'), ('fir_uir', 'fir_uir.json'),
+          ('skipped', 'skipped_airspaces.json'))
+FIR_UIR_FILE = 'fir_uir.json'
 LARS_FILE = 'lars.json'
 LARS_FAILURES_FILE = 'lars_failures.json'
 MATZ_FILE = 'matz_raw.json'
@@ -44,6 +47,9 @@ _NAVAID_TYPES = ('NDB', 'DME')
 _AD2_NAVAID_SOURCE = 'AD-2.19'
 _NDB_FREQUENCY_RE = re.compile(
     r'^(\d+(?:\.\d+)?)\s*(kHz|MHz)$', re.IGNORECASE)
+_DME_CHANNEL_RE = re.compile(
+    r'^(?P<channel>\S+)(?:\s+(?P<value>\d+(?:\.\d+)?)\s*'
+    r'(?P<unit>kHz|MHz))?$', re.IGNORECASE)
 _LARS_NUMBER = '4.1.6'
 _LARS_HEADERS = ('Unit', 'Position', 'Frequency', 'Service Radius',
                  'Availability')
@@ -142,14 +148,20 @@ CHART_VERIFIED_RECORDS = frozenset(
 # ~/caa-map/trial-new/e19-chart-rules.txt and belong in caa-map.
 
 
+_FIR_UIR_NAME_RE = re.compile(r'^(LONDON|SCOTTISH)\s+(?:FIR|UIR)$')
+
+
 def _route(name: str) -> typing.Optional[str]:
     """
     The caa-map file a record belongs to, from the keyword in its name.
 
     ``TMA`` goes to ``tma``, ``CTR`` to ``ctrs`` and ``CTA`` to ``ctas``.
-    A name matching more than one keyword is ambiguous and raises; a name
-    matching none (FIR, UIR, OCA) returns None.
+    The London and Scottish FIR/UIR records go to ``FIR_UIR``; other
+    FIR/UIR/OCA names (for example SHANWICK OCEANIC FIR and OCA) return
+    ``None``. A name matching more than one keyword is ambiguous and raises.
     """
+    if _FIR_UIR_NAME_RE.match(name):
+        return 'FIR_UIR'
     found = [keyword for keyword in _KEYWORDS
              if re.search(r'\b' + keyword + r'\b', name)]
     if len(found) > 1:
@@ -1514,14 +1526,15 @@ def merge_ad2_airspaces(
 
     :param enr_result: Result of :func:`export_airspaces`.
     :param ad2_result: Result of :func:`export_ad2_airspaces`.
-    :return: A new dict with ``ctas``, ``ctrs``, ``tma``, ``atzs``,
-        ``skipped``, ``failures`` (AD-2) and ``enr_failures`` (ENR-2.1
-        boundary) lists. ENR entries are not copied or modified.
+    :return: A new dict with ``ctas``, ``ctrs``, ``tma``, ``fir_uir``,
+        ``atzs``, ``skipped``, ``failures`` (AD-2) and ``enr_failures``
+        (ENR-2.1 boundary) lists. ENR entries are not copied or modified.
     """
     merged = {
         'ctas': list(enr_result.get('ctas') or []),
         'ctrs': list(enr_result.get('ctrs') or []),
         'tma': list(enr_result.get('tma') or []),
+        'fir_uir': list(enr_result.get('fir_uir') or []),
         'atzs': list(ad2_result.get('atzs') or []),
         'skipped': list(enr_result.get('skipped') or []),
         'failures': list(ad2_result.get('failures') or []),
@@ -1580,10 +1593,13 @@ def export_airspaces(
     Export ENR-2.1 records in caa-map's CTA, CTR and TMA JSON shapes.
 
     Each band becomes one entry, so a record with two bands yields two
-    entries that share the same boundary; ``band_index`` is 0-based. Records
-    whose name contains no CTA/CTR/TMA keyword (FIR, UIR, OCA) are listed in
-    ``skipped`` with a reason. Name routing raises when a name matches more
-    than one keyword.
+    entries that share the same boundary; ``band_index`` is 0-based. The
+    exception is LONDON and SCOTTISH FIR/UIR: each named airspace is exported
+    once to ``fir_uir`` using its first printed band (the London and Scottish
+    FIRs print a second, lower band with the same boundary). Other FIR/UIR/OCA
+    records (SHANWICK OCEANIC FIR, SHANWICK OCEANIC CONTROL AREA (OCA)) have
+    no CTA/CTR/TMA keyword and are listed in ``skipped`` with a reason. Name
+    routing raises when a name matches more than one keyword.
 
     A record named in ``boundary_failures`` (the second element returned by
     :func:`eaip.airspace.boundary.parse_boundaries`) is skipped and reported in
@@ -1616,12 +1632,13 @@ def export_airspaces(
         :func:`eaip.airspace.boundary.parse_boundaries` (its second element).
         Records with these names are skipped and reported in ``enr_failures``.
     :return: ``{'ctas': [...], 'ctrs': [...], 'tma': [...],
-        'skipped': [{'name', 'reason'}],
+        'fir_uir': [...], 'skipped': [{'name', 'reason'}],
         'enr_failures': [{'name', 'row_id', 'error', 'boundary_text'}]}`` in
         document order.
     """
     result = {
-        'ctas': [], 'ctrs': [], 'tma': [], 'skipped': [], 'enr_failures': [],
+        'ctas': [], 'ctrs': [], 'tma': [], 'fir_uir': [], 'skipped': [],
+        'enr_failures': [],
     }
     failure_messages = dict(boundary_failures or [])
 
@@ -1646,7 +1663,10 @@ def export_airspaces(
         frequency = '' if chart_value is None else chart_value
         points, exclusions = _boundary(record, boundaries)
 
-        for index, band in enumerate(record['bands']):
+        bands = record['bands']
+        if keyword == 'FIR_UIR':
+            bands = bands[:1]
+        for index, band in enumerate(bands):
             result[_TARGETS[keyword]].append({
                 'name': name,
                 'upper_limit': _normalise_limit(band.get('upper'), name),
@@ -1677,8 +1697,8 @@ def write_airspace_files(
     """
     Parse airspace documents and write the caa-map JSON files.
 
-    With no ``ad2_pages`` this writes exactly the four ENR-2.1 files:
-    ``ctas.json``, ``ctrs.json``, ``tma.json`` and
+    With no ``ad2_pages`` this writes exactly the five ENR-2.1 files:
+    ``ctas.json``, ``ctrs.json``, ``tma.json``, ``fir_uir.json`` and
     ``skipped_airspaces.json``. With ``ad2_pages`` it also merges AD-2 2.17
     CTR/ATZ rows and writes ``atzs.json``; ``ctas.json`` and ``tma.json`` are
     unchanged from the ENR-2.1-only export. Files use UTF-8 and one-space
@@ -2108,12 +2128,13 @@ def _skipped_aerodrome_navaid(
         icao: str,
         ident: str,
         reason: str,
+        kind: str = 'NDB',
 ) -> dict:
     """One ``aerodrome_navaids_skipped.json`` entry."""
     return {
         'id': ident or None,
         'name': ident or None,
-        'type': 'NDB',
+        'type': kind,
         'aerodrome': icao,
         'reason': reason,
     }
@@ -2122,37 +2143,127 @@ def _skipped_aerodrome_navaid(
 def export_aerodrome_navaids(
         airfields: typing.Iterable[typing.Any],
         source: str = _AD2_NAVAID_SOURCE,
+        enr41_records: typing.Optional[
+            typing.Iterable[typing.Mapping[str, typing.Any]]] = None,
 ) -> typing.Dict[str, typing.List[dict]]:
     """
-    Export the AD 2.19 NDB rows on saved AD 2 pages.
+    Export the AD 2.19 NDB and DME rows on saved AD 2 pages.
 
     AD 2.19 prints the navaid type in the first cell (``NDB (L)`` with the
-    magnetic variation on a second line), then the ident, the frequency, the
-    hours, the coordinates, an elevation and the remarks. Only rows whose
-    type cell starts with ``NDB`` are exported; ILS, LOC, DME and VOR rows
-    are ignored, not skipped. AD 2.19 prints no NDB name, so ``name`` repeats
-    the ident.
+    magnetic variation on a second line), then the ident, the frequency or
+    channel, the hours, the coordinates, an elevation and the remarks. Only
+    rows whose type cell starts with ``NDB`` or is ``DME`` are exported; ILS,
+    LOC, ILS/DME, ILS/GP, VOR/DME and VOR rows are ignored, not skipped. AD
+    2.19 prints no name, so ``name`` repeats the ident.
 
-    Entry keys are always ``id``, ``name``, ``type``, ``aerodrome``,
+    NDB entry keys are always ``id``, ``name``, ``type``, ``aerodrome``,
     ``location``, ``frequency``, ``hours``, ``remarks`` and ``source``.
     ``frequency.value`` is the printed text (``'420.000'``) and its unit is
-    ``'kHz'``. ``hours`` and ``remarks`` are the printed cells, or ``None``
-    when the cell is empty or a dash. ``location`` is WGS84 decimal degrees,
-    ``aerodrome`` the AD 2 page's ICAO code.
+    ``'kHz'``. DME entry keys are ``id``, ``name``, ``type``, ``aerodrome``,
+    ``location``, ``channel``, ``paired_frequency``, ``hours``, ``remarks``
+    and ``source``; ``paired_frequency`` is ``{'value', 'unit'}`` in MHz as
+    printed (``{'value': '110.900', 'unit': 'MHz'}``) or ``None`` when the
+    cell prints only a channel. When ``enr41_records`` contains a record with
+    the same ident and coordinates as a DME row, that DME record also has
+    ``duplicate_of_enr41: True``; the row is still exported. ``hours`` and
+    ``remarks`` are the printed cells, or ``None`` when empty or a dash.
+    ``location`` is WGS84 decimal degrees, ``aerodrome`` the AD 2 page's ICAO
+    code. NDB records are returned first, in page and printed order, followed
+    by DME records in page and printed order.
 
     :param airfields: Parsed AD 2 airfields (for example from
         :func:`eaip.get_airfield_from_raw_html`).
     :param source: Value for each record's ``source`` field.
+    :param enr41_records: Parsed ENR-4.1 records used to flag DME duplicates,
+        or ``None`` when duplicate detection is not wanted.
     :return: ``{'navaids': [...], 'skipped': [{'id', 'name', 'type',
         'aerodrome', 'reason'}]}`` in page and printed order.
     """
     result = {'navaids': [], 'skipped': []}
+    ndbs = []
+    dmes = []
+
+    enr41_locations = {}
+    for record in enr41_records or ():
+        ident = record.get('id')
+        location = record.get('location') or {}
+        lat = location.get('lat')
+        lng = location.get('lng')
+        if ident is None or lat is None or lng is None:
+            continue
+        enr41_locations.setdefault(str(ident).upper(), []).append(
+            (float(lat), float(lng)))
 
     for airfield in airfields:
         icao = str(airfield.icao).upper()
         for row in _airfield_rows(
                 airfield, 'RADIO NAVIGATION AND LANDING AIDS'):
-            if not row or not _cell_text(row[0]).upper().startswith('NDB'):
+            if not row:
+                continue
+            type_cell = _cell_text(row[0]).upper()
+            if type_cell.startswith('DME'):
+                ident = _cell_text(row[1]) if len(row) > 1 else ''
+                if not ident:
+                    result['skipped'].append(_skipped_aerodrome_navaid(
+                        icao, ident, 'missing ident', kind='DME'))
+                    continue
+
+                printed = _cell_text(row[2]) if len(row) > 2 else ''
+                if not printed:
+                    result['skipped'].append(_skipped_aerodrome_navaid(
+                        icao, ident, 'missing channel', kind='DME'))
+                    continue
+                cell = _DME_CHANNEL_RE.match(printed)
+                if cell is None:
+                    result['skipped'].append(_skipped_aerodrome_navaid(
+                        icao, ident,
+                        f'unparseable channel/frequency: {printed}',
+                        kind='DME'))
+                    continue
+                if (cell.group('value') is not None
+                        and cell.group('unit').upper() != 'MHZ'):
+                    result['skipped'].append(_skipped_aerodrome_navaid(
+                        icao, ident,
+                        'paired frequency in '
+                        f'{cell.group("unit")}, not MHz',
+                        kind='DME'))
+                    continue
+
+                location = _point(row[4] if len(row) > 4 else '')
+                if location is None:
+                    result['skipped'].append(_skipped_aerodrome_navaid(
+                        icao, ident, 'missing location', kind='DME'))
+                    continue
+
+                paired_frequency = None
+                if cell.group('value') is not None:
+                    paired_frequency = {
+                        'value': cell.group('value'),
+                        'unit': 'MHz',
+                    }
+                hours = str(row[3]).strip() if len(row) > 3 else ''
+                remarks = str(row[6]).strip() if len(row) > 6 else ''
+                entry = {
+                    'id': ident,
+                    'name': ident,
+                    'type': 'DME',
+                    'aerodrome': icao,
+                    'location': location,
+                    'channel': cell.group('channel'),
+                    'paired_frequency': paired_frequency,
+                    'hours': None if hours in ('', '-') else hours,
+                    'remarks': None if remarks in ('', '-') else remarks,
+                    'source': source,
+                }
+                if any(
+                        abs(location['lat'] - lat) <= 1e-9
+                        and abs(location['lng'] - lng) <= 1e-9
+                        for lat, lng in enr41_locations.get(
+                            ident.upper(), ())):
+                    entry['duplicate_of_enr41'] = True
+                dmes.append(entry)
+                continue
+            if not type_cell.startswith('NDB'):
                 continue
 
             ident = _cell_text(row[1]) if len(row) > 1 else ''
@@ -2183,7 +2294,7 @@ def export_aerodrome_navaids(
 
             hours = str(row[3]).strip() if len(row) > 3 else ''
             remarks = str(row[6]).strip() if len(row) > 6 else ''
-            result['navaids'].append({
+            ndbs.append({
                 'id': ident,
                 'name': ident,
                 'type': 'NDB',
@@ -2198,6 +2309,7 @@ def export_aerodrome_navaids(
                 'source': source,
             })
 
+    result['navaids'] = ndbs + dmes
     return result
 
 
@@ -2205,19 +2317,22 @@ def write_aerodrome_navaids_file(
         pages: typing.Mapping[str, str],
         out_dir: str,
         source: str = _AD2_NAVAID_SOURCE,
+        enr41_html: typing.Optional[str] = None,
 ) -> typing.Dict[str, list]:
     """
     Parse saved AD 2 pages and write ``aerodrome_navaids.json``.
 
     A page that cannot be parsed is left out; the AD 2 page failures are
-    reported by the AD 2.17 export. ``aerodrome_navaids_skipped.json`` is
-    written only when an NDB row cannot be exported; otherwise a stale copy
-    is removed. Files use UTF-8 and one-space indentation; the directory is
-    created if needed.
+    reported by the AD 2.17 export. When ``enr41_html`` is given, its parsed
+    records flag DME rows whose ident and coordinates already appear in
+    ENR-4.1. ``aerodrome_navaids_skipped.json`` is written only when an NDB
+    or DME row cannot be exported; otherwise a stale copy is removed. Files
+    use UTF-8 and one-space indentation; the directory is created if needed.
 
     :param pages: Saved AD 2 pages keyed by filename.
     :param out_dir: Directory to write the files into.
     :param source: Value for each record's ``source`` field.
+    :param enr41_html: Optional ENR-4.1 HTML document for duplicate flags.
     :return: ``{'navaids': [...], 'skipped': [...]}`` as from
         :func:`export_aerodrome_navaids`.
     """
@@ -2231,7 +2346,10 @@ def write_aerodrome_navaids_file(
         except Exception:  # noqa: BLE001 - the AD 2.17 export reports failures
             continue
 
-    result = export_aerodrome_navaids(airfields, source=source)
+    enr41_records = (parse_enr41(enr41_html)
+                     if enr41_html is not None else None)
+    result = export_aerodrome_navaids(
+        airfields, source=source, enr41_records=enr41_records)
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, AERODROME_NAVAIDS_FILE), 'w',
               encoding='utf-8') as handle:

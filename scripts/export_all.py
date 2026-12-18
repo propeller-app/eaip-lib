@@ -35,7 +35,8 @@ from eaip.export import (AERIAL_SITES_FAILURES_FILE, AERIAL_SITES_FILE,
                          AERODROME_NAVAIDS_SKIPPED_FILE,
                          BIRD_AREAS_FAILURES_FILE, BIRD_AREAS_FILE,
                          ENR53_HAZARDS_FAILURES_FILE, ENR53_HAZARDS_FILE,
-                         FMC_FAILURES_FILE, FMC_FILE, LARS_FAILURES_FILE,
+                         FIR_UIR_FILE, FMC_FAILURES_FILE, FMC_FILE,
+                         LARS_FAILURES_FILE,
                          LARS_FILE, MATZ_FAILURES_FILE, MATZ_FILE,
                          MILITARY_ATZ_FAILURES_FILE, MILITARY_ATZ_FILE,
                          NAVAIDS_FILE, NAVAIDS_SKIPPED_FILE,
@@ -64,6 +65,7 @@ OUTPUT_FILES = (
     'ctas.json',
     'ctrs.json',
     'tma.json',
+    FIR_UIR_FILE,
     'atzs.json',
     'airfields.json',
     'skipped_airspaces.json',
@@ -391,7 +393,7 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         danger_vors['boundaries'])
     navaids = write_navaids_file(documents['ENR-4.1'], str(out_dir))
     aerodrome_navaids = write_aerodrome_navaids_file(
-        ad2_pages, str(out_dir))
+        ad2_pages, str(out_dir), enr41_html=documents['ENR-4.1'])
 
     aerial_path = pathlib.Path(pages_dir) / AERIAL_PAGE
     aerial = None
@@ -554,6 +556,7 @@ def main(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         'ctas.json': len(airspaces['ctas']),
         'ctrs.json': len(airspaces['ctrs']),
         'tma.json': len(airspaces['tma']),
+        FIR_UIR_FILE: len(airspaces['fir_uir']),
         'atzs.json': len(airspaces['atzs']),
         'airfields.json': len(result['airfields']),
         'skipped_airspaces.json': len(airspaces['skipped']),
