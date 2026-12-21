@@ -287,6 +287,48 @@ def _consume_continuation_row(record: dict, cells, annotations=None) -> None:
             _extend_frequencies(record, cell, annotations)
 
 
+def tmz_rmz_flags(
+        name: str,
+        remarks: typing.Optional[str],
+) -> typing.Tuple[bool, bool]:
+    """
+    The ``(tmz, rmz)`` flags named by an ENR-2.1 record's remarks.
+
+    Only these exact printed wordings count (case-insensitive, whitespace
+    collapsed):
+
+    * ``Class <A-G> + TMZ (Transponder Mandatory Zone)``
+    * ``<record name> is a TMZ (Transponder Mandatory Zone)``
+    * ``Within the lateral boundaries of <record name> ... is a TMZ
+      (Transponder Mandatory Zone)``
+    * the same three forms for ``RMZ (Radio Mandatory Zone)``.
+
+    A loose mention such as ``contains TMZ``, ``adjacent to the TMZ`` or a
+    different record's name does not flag the record.
+    """
+    normalized_name = re.escape(' '.join(name.split()))
+    text = re.sub(r'\s+', ' ', remarks or '').strip()
+
+    def matches(code: str, expansion: str) -> bool:
+        zone = (re.escape(code) + r'\s*\(\s*'
+                + re.escape(expansion) + r'\s*\)')
+        patterns = (
+            re.compile(r'\bClass\s+[A-G]\s*\+\s*' + zone,
+                       re.IGNORECASE),
+            re.compile(r'(?<![A-Za-z0-9])' + normalized_name
+                       + r'(?![A-Za-z0-9])\s+is\s+an?\s+' + zone,
+                       re.IGNORECASE),
+            re.compile(r'\bWithin\s+the\s+lateral\s+boundaries\s+of\s+'
+                       + normalized_name + r'(?![A-Za-z0-9])'
+                       + r'[^.]{0,200}?\bis\s+an?\s+' + zone,
+                       re.IGNORECASE),
+        )
+        return any(pattern.search(text) for pattern in patterns)
+
+    return (matches('TMZ', 'Transponder Mandatory Zone'),
+            matches('RMZ', 'Radio Mandatory Zone'))
+
+
 def parse_enr21(html: str) -> typing.List[typing.Dict[str, typing.Any]]:
     """
     Parses an eAIP ENR-2.1 (FIR, UIR, TMA and CTA) document into raw records.

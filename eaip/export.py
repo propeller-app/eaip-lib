@@ -9,7 +9,7 @@ from bs4 import BeautifulSoup
 from eaip.amendments import remove_noncurrent_amendments
 from eaip.airspace.boundary import (BoundaryError, parse_ad2_boundary,
                                     parse_boundaries)
-from eaip.enr21 import _text_with_breaks, parse_enr21
+from eaip.enr21 import _text_with_breaks, parse_enr21, tmz_rmz_flags
 from eaip.enr22 import match_icao, parse_enr22, parse_military_atzs
 from eaip.enr41 import parse_enr41
 from eaip.enr51 import parse_enr51, parse_enr51_boundaries
@@ -27,6 +27,8 @@ _FILES = (('ctas', 'ctas.json'), ('ctrs', 'ctrs.json'),
           ('tma', 'tma.json'), ('fir_uir', 'fir_uir.json'),
           ('skipped', 'skipped_airspaces.json'))
 FIR_UIR_FILE = 'fir_uir.json'
+TMZ_RMZ_FILE = 'tmz_rmz.json'
+TMZ_RMZ_FAILURES_FILE = 'tmz_rmz_failures.json'
 LARS_FILE = 'lars.json'
 LARS_FAILURES_FILE = 'lars_failures.json'
 MATZ_FILE = 'matz_raw.json'
@@ -430,6 +432,24 @@ def _ad2_target(designation: str) -> typing.Optional[str]:
             and (word.isdigit() or word in _CTR_SUFFIXES)):
         return 'ctrs'
     return None
+
+
+_AD2_TMZ_RMZ_RE = re.compile(
+    r'(?<![A-Za-z0-9])(TMZ|RMZ)(?:\s+\d+)?\s*$', re.IGNORECASE)
+
+
+def _ad2_tmz_rmz_target(designation: str) -> typing.Optional[str]:
+    """
+    ``'tmz'`` or ``'rmz'`` for an AD 2.17 TMZ/RMZ designation, else None.
+
+    The designation must end in ``TMZ``/``RMZ``, optionally followed by a
+    number (``LONDON CTR TMZ``, ``LONDON STANSTED TMZ 1``, ``HAWARDEN RMZ 3``).
+    A flying zone or any other row returns None.
+    """
+    match = _AD2_TMZ_RMZ_RE.search(designation)
+    if match is None:
+        return None
+    return 'tmz' if match.group(1).upper() == 'TMZ' else 'rmz'
 
 
 def _single_class(text: str, name: str) -> str:
@@ -1240,6 +1260,8 @@ def write_fmc_file(
 _AD2_IDENTITY_FIELDS = {
     'ctrs': ('name', 'boundary', 'upper_limit', 'lower_limit', '_class'),
     'atzs': ('name', 'boundary'),
+    'tmz_rmz': ('name', 'boundary', 'boundary_text', 'upper_limit',
+                'lower_limit', '_class', 'frequency', 'remarks'),
 }
 
 
@@ -1390,6 +1412,17 @@ def export_ad2_airspaces(
     ``squawk_eaip``. An ATZ entry has only ``name``, ``boundary`` and
     ``source``. ``source`` is ``'<ICAO> AD 2.17'``.
 
+    TMZ and RMZ rows are also exported to ``tmz_rmz`` as new records with
+    ``name``, ``upper_limit``, ``lower_limit``, ``_class``, ``frequency``
+    (the page's AD 2.22 FMC listening frequency, as for CTRs, or ``''``),
+    ``remarks``, ``boundary`` (closed WGS84 points, or None when the lateral
+    text is not a shape), ``boundary_text`` (collapsed lateral-limit prose),
+    ``tmz``/``rmz`` flags and ``source``. A TMZ/RMZ row whose boundary cannot
+    be parsed keeps its prose in the record and is reported in
+    ``tmz_rmz_failures``; it is not added to ``failures``. They remain in
+    ``skipped`` with reason ``not a CTR or ATZ`` so skipped_airspaces.json is
+    unchanged. Other rows, including a flying zone, are not exported.
+
     The same row can be printed on several member aerodromes' pages. Rows that
     share a name are exported once, from the first page in filename order, only
     when name, boundary points, upper limit, lower limit and class all match
@@ -1409,13 +1442,16 @@ def export_ad2_airspaces(
     ICAO. Invalid geometry is never repaired or guessed.
 
     :param pages: Mapping of fixture filename to AD-2 HTML text.
-    :return: ``{'ctrs': [...], 'atzs': [...], 'skipped': [{'name', 'reason',
-        'icao'}], 'failures': [{'name', 'reason', 'icao'}]}`` in filename and
-        document order. Every failed page or row is in ``failures``; every
-        skipped or failed row is in ``skipped``.
+    :return: ``{'ctrs': [...], 'atzs': [...], 'tmz_rmz': [...],
+        'tmz_rmz_failures': [...], 'skipped': [{'name', 'reason', 'icao'}],
+        'failures': [{'name', 'reason', 'icao'}]}`` in filename and document
+        order. Every failed page or CTR/ATZ row is in ``failures``; every
+        skipped or failed row is in ``skipped``. TMZ/RMZ boundary failures
+        are reported in ``tmz_rmz_failures`` instead.
     """
     result = {
-        'ctrs': [], 'atzs': [], 'skipped': [], 'failures': [],
+        'ctrs': [], 'atzs': [], 'tmz_rmz': [], 'tmz_rmz_failures': [],
+        'skipped': [], 'failures': [],
     }
     members = {}
     fmc_pages = {}
@@ -1466,6 +1502,42 @@ def export_ad2_airspaces(
                         'reason': 'not a CTR or ATZ',
                         'icao': icao,
                     })
+                    zone_target = _ad2_tmz_rmz_target(designation)
+                    if zone_target is not None:
+                        boundary_text = _ad2_boundary_text(airspace)
+                        upper_limit, lower_limit = _ad2_limits(
+                            airspace, designation)
+                        remarks = airspace.remarks
+                        if remarks in ('', '-'):
+                            remarks = None
+                        points = None
+                        try:
+                            boundary = parse_ad2_boundary(boundary_text)
+                            points = [dict(point)
+                                      for point in boundary['points']]
+                        except BoundaryError as error:
+                            result['tmz_rmz_failures'].append({
+                                'name': designation,
+                                'icao': icao,
+                                'reason': f'boundary failed to parse: {error}',
+                                'boundary_text': _cleaned_boundary_text(
+                                    boundary_text),
+                            })
+                        result['tmz_rmz'].append({
+                            'name': designation,
+                            'upper_limit': upper_limit,
+                            'lower_limit': lower_limit,
+                            '_class': _single_class(
+                                str(airspace.class_), designation),
+                            'frequency': _fmc_frequency_string(frequency),
+                            'remarks': remarks,
+                            'boundary': points,
+                            'boundary_text': _cleaned_boundary_text(
+                                boundary_text),
+                            'tmz': zone_target == 'tmz',
+                            'rmz': zone_target == 'rmz',
+                            'source': f'{icao} {_AD2_SECTION}',
+                        })
                     continue
 
                 boundary = parse_ad2_boundary(
@@ -1509,6 +1581,16 @@ def export_ad2_airspaces(
 
     result['ctrs'] = _dedupe_ad2(result['ctrs'], 'ctrs')
     result['atzs'] = _dedupe_ad2(result['atzs'], 'atzs')
+    result['tmz_rmz'] = _dedupe_ad2(result['tmz_rmz'], 'tmz_rmz')
+    seen_failures = set()
+    unique_failures = []
+    for failure in result['tmz_rmz_failures']:
+        key = _normalise_name(failure['name'])
+        if key in seen_failures:
+            continue
+        seen_failures.add(key)
+        unique_failures.append(failure)
+    result['tmz_rmz_failures'] = unique_failures
     _apply_shared_ctr_fmc(result['ctrs'], members, fmc_pages)
     return result
 
@@ -1527,8 +1609,9 @@ def merge_ad2_airspaces(
     :param enr_result: Result of :func:`export_airspaces`.
     :param ad2_result: Result of :func:`export_ad2_airspaces`.
     :return: A new dict with ``ctas``, ``ctrs``, ``tma``, ``fir_uir``,
-        ``atzs``, ``skipped``, ``failures`` (AD-2) and ``enr_failures``
-        (ENR-2.1 boundary) lists. ENR entries are not copied or modified.
+        ``atzs``, ``tmz_rmz``, ``skipped``, ``failures`` (AD-2),
+        ``tmz_rmz_failures`` and ``enr_failures`` (ENR-2.1 boundary) lists.
+        ENR entries are not copied or modified.
     """
     merged = {
         'ctas': list(enr_result.get('ctas') or []),
@@ -1536,8 +1619,11 @@ def merge_ad2_airspaces(
         'tma': list(enr_result.get('tma') or []),
         'fir_uir': list(enr_result.get('fir_uir') or []),
         'atzs': list(ad2_result.get('atzs') or []),
+        'tmz_rmz': list(ad2_result.get('tmz_rmz') or []),
         'skipped': list(enr_result.get('skipped') or []),
         'failures': list(ad2_result.get('failures') or []),
+        'tmz_rmz_failures': list(
+            ad2_result.get('tmz_rmz_failures') or []),
         'enr_failures': list(enr_result.get('enr_failures') or []),
     }
 
@@ -1611,7 +1697,9 @@ def export_airspaces(
     ``_class``, ``frequency``, ``frequency_eaip``, ``frequency_on_chart``,
     ``frequency_verified``, ``frequency_annotation``,
     ``frequency_ambiguous``, ``squawk``, ``boundary``, ``band_index``,
-    ``frequencies``, ``exclusions`` and ``source``. ``frequency`` is the
+    ``frequencies``, ``exclusions`` and ``source``; CTA and TMA entries also
+    have boolean ``tmz`` and ``rmz`` flags from
+    :func:`eaip.enr21.tmz_rmz_flags`. ``frequency`` is the
     chart value from :func:`chart_frequency` as a MHz float, or ``''`` when
     the chart prints nothing; ``frequency_eaip`` is the E8c pick from
     :func:`select_frequency`; ``frequency_on_chart`` says whether the rule
@@ -1662,12 +1750,16 @@ def export_airspaces(
         chart_value, chart_annotation = chart_frequency(record)
         frequency = '' if chart_value is None else chart_value
         points, exclusions = _boundary(record, boundaries)
+        if keyword in ('CTA', 'TMA'):
+            tmz, rmz = tmz_rmz_flags(name, record.get('remarks'))
+        else:
+            tmz = rmz = None
 
         bands = record['bands']
         if keyword == 'FIR_UIR':
             bands = bands[:1]
         for index, band in enumerate(bands):
-            result[_TARGETS[keyword]].append({
+            entry = {
                 'name': name,
                 'upper_limit': _normalise_limit(band.get('upper'), name),
                 'lower_limit': _normalise_limit(band.get('lower'), name),
@@ -1684,7 +1776,11 @@ def export_airspaces(
                 'frequencies': list(frequencies),
                 'exclusions': exclusions,
                 'source': _SOURCE,
-            })
+            }
+            if keyword in ('CTA', 'TMA'):
+                entry['tmz'] = tmz
+                entry['rmz'] = rmz
+            result[_TARGETS[keyword]].append(entry)
 
     return result
 
@@ -1700,8 +1796,10 @@ def write_airspace_files(
     With no ``ad2_pages`` this writes exactly the five ENR-2.1 files:
     ``ctas.json``, ``ctrs.json``, ``tma.json``, ``fir_uir.json`` and
     ``skipped_airspaces.json``. With ``ad2_pages`` it also merges AD-2 2.17
-    CTR/ATZ rows and writes ``atzs.json``; ``ctas.json`` and ``tma.json`` are
-    unchanged from the ENR-2.1-only export. Files use UTF-8 and one-space
+    CTR/ATZ rows and writes ``atzs.json``, ``tmz_rmz.json`` and
+    ``tmz_rmz_failures.json``; ``ctas.json`` and ``tma.json`` are unchanged
+    from the ENR-2.1-only export apart from their CTA/TMA ``tmz``/``rmz``
+    flags. Files use UTF-8 and one-space
     indentation. The directory is created if needed. A record whose boundary
     fails to parse is skipped and reported in ``enr_failures`` rather than
     stopping the export; every other invalid record still raises.
@@ -1721,7 +1819,9 @@ def write_airspace_files(
         files = _FILES
     else:
         result = export_airspaces_with_ad2(html, ad2_pages)
-        files = _FILES + (('atzs', 'atzs.json'),)
+        files = _FILES + (('atzs', 'atzs.json'),
+                          ('tmz_rmz', TMZ_RMZ_FILE),
+                          ('tmz_rmz_failures', TMZ_RMZ_FAILURES_FILE))
 
     os.makedirs(out_dir, exist_ok=True)
     for key, filename in files:

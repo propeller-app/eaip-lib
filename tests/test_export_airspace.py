@@ -71,37 +71,46 @@ class TestExportAirspaces(unittest.TestCase):
             self.assertTrue(entry['reason'])
 
     def test_every_entry_shape(self):
-        for entry in self.entries():
-            self.assertEqual(set(entry), KEYS)
-            self.assertIsInstance(entry['name'], str)
-            self.assertIsInstance(entry['upper_limit'], str)
-            self.assertIsInstance(entry['lower_limit'], str)
-            self.assertIsInstance(entry['_class'], str)
-            self.assertEqual(len(entry['_class']), 1)
-            self.assertIn(entry['_class'], 'ABCDEFG')
-            self.assertTrue(entry['frequency'] == ''
-                            or isinstance(entry['frequency'], float))
-            self.assertTrue(entry['frequency_eaip'] == ''
-                            or isinstance(entry['frequency_eaip'], float))
-            self.assertIsInstance(entry['frequency_on_chart'], bool)
-            self.assertIsInstance(entry['frequency_verified'], bool)
-            self.assertIs(entry['frequency_on_chart'],
-                          entry['frequency'] != '')
-            self.assertIsInstance(entry['frequency_annotation'], str)
-            self.assertIsInstance(entry['frequency_ambiguous'], bool)
-            self.assertEqual(entry['squawk'], '')
-            self.assertIsInstance(entry['band_index'], int)
-            self.assertIsInstance(entry['frequencies'], list)
-            for value in entry['frequencies']:
-                self.assertIsInstance(value, float)
-            self.assertIsInstance(entry['exclusions'], list)
-            self.assertEqual(entry['source'], 'ENR-2.1')
-            self.assertTrue(entry['boundary'])
-            for point in entry['boundary']:
-                self.assertEqual(set(point), {'lat', 'lng'})
-                self.assertIsInstance(point['lat'], float)
-                self.assertIsInstance(point['lng'], float)
-            self.assertEqual(entry['boundary'][0], entry['boundary'][-1])
+        groups = (
+            ('ctas', KEYS | {'tmz', 'rmz'}),
+            ('ctrs', KEYS),
+            ('tma', KEYS | {'tmz', 'rmz'}),
+        )
+        for target, expected_keys in groups:
+            for entry in self.exported[target]:
+                self.assertEqual(set(entry), expected_keys)
+                self.assertIsInstance(entry['name'], str)
+                self.assertIsInstance(entry['upper_limit'], str)
+                self.assertIsInstance(entry['lower_limit'], str)
+                self.assertIsInstance(entry['_class'], str)
+                self.assertEqual(len(entry['_class']), 1)
+                self.assertIn(entry['_class'], 'ABCDEFG')
+                self.assertTrue(entry['frequency'] == ''
+                                or isinstance(entry['frequency'], float))
+                self.assertTrue(entry['frequency_eaip'] == ''
+                                or isinstance(entry['frequency_eaip'], float))
+                self.assertIsInstance(entry['frequency_on_chart'], bool)
+                self.assertIsInstance(entry['frequency_verified'], bool)
+                self.assertIs(entry['frequency_on_chart'],
+                              entry['frequency'] != '')
+                self.assertIsInstance(entry['frequency_annotation'], str)
+                self.assertIsInstance(entry['frequency_ambiguous'], bool)
+                self.assertEqual(entry['squawk'], '')
+                self.assertIsInstance(entry['band_index'], int)
+                self.assertIsInstance(entry['frequencies'], list)
+                for value in entry['frequencies']:
+                    self.assertIsInstance(value, float)
+                self.assertIsInstance(entry['exclusions'], list)
+                self.assertEqual(entry['source'], 'ENR-2.1')
+                if target in ('ctas', 'tma'):
+                    self.assertIsInstance(entry['tmz'], bool)
+                    self.assertIsInstance(entry['rmz'], bool)
+                self.assertTrue(entry['boundary'])
+                for point in entry['boundary']:
+                    self.assertEqual(set(point), {'lat', 'lng'})
+                    self.assertIsInstance(point['lat'], float)
+                    self.assertIsInstance(point['lng'], float)
+                self.assertEqual(entry['boundary'][0], entry['boundary'][-1])
 
     def test_limits_are_normalised(self):
         for entry in self.entries():

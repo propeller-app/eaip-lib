@@ -4,11 +4,13 @@ Goal: extract everything caa-map needs from the NATS eAIP and export it as JSON 
 (see ../PLAN.md data contract). Tasks are small and independent. One per session.
 Fixtures are saved eAIP pages in tests/fixtures/. The human saves them; never fetch from the network.
 
-State at 2026-12-14: `eaip/fetch.py` fetches 12 ENR pages plus the menu and 116 AD 2 pages into an
+State at 2026-12-20: `eaip/fetch.py` fetches 12 ENR pages plus the menu and 116 AD 2 pages into an
 AIRAC cache; parsers cover ENR 1.6, 2.1, 2.2, 4.1, 5.1, 5.3, 5.5, 5.6 and AD 2. `scripts/export_all.py`
-writes 32 JSON files from one cache: 20 data files (18 direct renderer inputs, `obstacles-meta.json`,
+writes 33 JSON files from one cache: 21 data files (19 direct renderer inputs, `obstacles-meta.json`
 and `matz_raw.json`) plus 12 failure/skipped sidecars. `caa-map` converts `matz_raw.json` to
-`matz.json`, giving the 19 files in `data/full`; `tests/` runs offline: 558 tests.
+`matz.json` and carries `fir_uir.json` data-only, giving 20 data files in `data/full`; `tests/` runs
+offline: 569 tests. L5 and L7 are done and committed (9f47b95, pushed): `aerodrome_navaids.json` has
+108 records (59 NDB + 49 DME) and `fir_uir.json` has 4 records.
 
 Commands:
 - Tests: `uv run python -m unittest discover -s tests` (files named test_*.py).
@@ -16,7 +18,7 @@ Commands:
 - Export a cached AIRAC date: `PYTHONPATH=. uv run python scripts/export_all.py --date 2026-11-26 --out-dir out-live`.
 - Fetch (live, only when told): `PYTHONPATH=. uv run python scripts/fetch_eaip.py --date <date> --pages enr|ad2|all`.
 
-## Known issues (verified or last observed 2026-12-13)
+## Known issues (verified or last observed 2026-12-20)
 
 - **ABERDEEN CTA 3 is skipped**: the live 2026-11-26 ENR-2.1 markup leaves an incomplete arc
   (`radiuscentred onto`); it is reported in `enr_failures.json`. A straight-edge theory is unverified;
@@ -53,13 +55,15 @@ Commands:
 - **AD 2.19 exports NDB and DME rows only** (59 NDB, 49 DME). The other 282 rows with coordinates
   (ILS/LOC 84, ILS/GP 81, ILS/DME 45, VOR/DME 71, VOR 1, TACAN 0) are not exported; the 49 DMEs
   stay in the export and are flagged `duplicate_of_enr41` when ENR-4.1 has the same ident and
-  coordinates (EGNE GAM, EGNT NEW).
+  coordinates (only EGNE GAM and EGNT NEW).
+- **AD 2.19 DME elevation is not exported**: all 49 DME rows print an elevation (`NNN FT`) but the
+  record has no elevation field.
+- **DME remark text lines run together without spaces**: AD 2.19 remark cells with `<br/>` lines
+  concatenate without a separator (same as the 59 NDBs); EGCC IMC is `-` (1 null remark).
 - **Pickle cache** at `~/.cache/eaip-lib` can break across code changes and has no expiry
   (`eaip/__init__.py`). The fetched-HTML cache is separate and repo-local
   (`.cache/eaip-lib/<date>/`).
 - **`Airfield.ppr` is still hardcoded `False`** (`eaip/airfield.py`).
-- **caa-map data lag**: `caa-map/data/full` was rebuilt from the E119 export (2026-12-11), so it still
-  has 94 ENR-5.3 hazards and no MOD PORTON DOWN from E133 (95). Rebuild is a caa-map task, not this one.
 
 ## Tasks E1–E15 (historical, all settled except E3b and E5c)
 
@@ -98,9 +102,9 @@ secondary/emergency dropped, largest DOC wins; `frequency`, `frequency_eaip`, `f
 ### E14 [x] Numbered and compass-suffixed CTRs from AD 2.17 (live ctrs 25 -> 34, atzs 106).
 ### E15 [x] Duplicate-name guard in `parse_boundaries` and plan update.
 
-## Work done since this plan was last updated (2026-12-01 → 2026-12-13)
+## Work done since this plan was last updated (2026-12-01 → 2026-12-20)
 
-The plan above stopped at E15; the work actually carried the suite from 261 to 558 tests. Each item
+The plan above stopped at E15; the work actually carried the suite from 261 to 569 tests. Each item
 was committed on its own (see `git log` and `docs/PROGRESS.md` for evidence and cache-diff numbers).
 
 | Area | Tasks | Outcome |
@@ -112,9 +116,9 @@ was committed on its own (see `git log` and `docs/PROGRESS.md` for evidence and 
 | MATZ / military ATZ | E60, E60b, E60c, E68a, E95 | `matz_raw.json` (27 rows, Warton null core); `military_atzs.json` (36; 34 circles, 2 null-centre multi-arc) with unit, callsign and frequency from E95. |
 | ENR 5.1 danger | E79, E83 | `UNL` upper limits exported (42); `markers` (`suacs`, `suaais`, `preflight`, `si`) exported (239 records with markers). |
 | ENR 5.2/5.3/5.5/5.6 | E76, E86, E97, E105, E133 | All four pages fetched. ENR 5.5 -> `aerial_sites.json` (380; 12 activity types); ENR 5.6 -> `bird_areas.json` (19); ENR 5.3 -> `enr53_hazards.json` (HIRTA 38, GVS 40, laser 17 after E133); same-extent geometry resolved for MOD PORTON DOWN. |
-| Navaids | E118, E119 | ENR-4.1 `navaids.json` (31 DME + 2 NDB); AD 2.19 `aerodrome_navaids.json` (59 NDB on 53 aerodromes). |
+| Navaids | E118, E119, L5, L7 | ENR-4.1 `navaids.json` (31 DME + 2 NDB); AD 2.19 `aerodrome_navaids.json` (108 records: 59 NDB on 53 aerodromes + 49 DME, GAM/NEW flagged `duplicate_of_enr41`); `fir_uir.json` (4 records). |
 | Fetch coverage | E76, E140 | ENR 5.2/5.3/5.5/5.6 and ENR 3.1/3.2/4.4 added to `ENR_PAGES` (12 ENR pages). |
-| Tests | all | 261 -> 558 tests; default `out/` remains byte-identical unless the export changed by design. |
+| Tests | all | 261 -> 569 tests; default `out/` remains byte-identical unless the export changed by design. |
 
 ## Work to be done
 
@@ -140,18 +144,24 @@ with name, limits, frequency and boundary; decide chart visibility for the remai
 TRA, TRAG, AARA/ARA, NSGA, plus one ASAC and one NFT approach area) before exporting them. Check:
 fixture counts and six named records; no other output changes.
 
-### L4 [ ] TMZ and RMZ flags
+### L4 [x] TMZ and RMZ flags — done (2026-12-20)
 Files: `eaip/enr21.py`, `eaip/export.py`, tests.
 ENR-2.1 remarks name TMZ on 27 CTA/TMA records; AD 2.17 has 3 TMZ and 5 RMZ rows currently skipped by
 `_ad2_target`. Export a `tmz`/`rmz` flag (and geometry where the row is a shape), keeping existing
 fields untouched. Check: counts against the cached page, `ctas`/`tma`/`atzs` diff limited to the new
 flags.
+Done: strict ENR-2.1 remark matcher flags 27 records (22 CTA / 5 TMA, 32 exported entries);
+`tmz_rmz.json` has 7 unique AD 2.17 records (3 TMZ, 4 RMZ; 6 shapes, 1 prose-only LAND'S END RMZ
+reported in `tmz_rmz_failures.json`). Existing files unchanged except `ctas.json`/`tma.json` new flags
+and `obstacles-meta.json` `generated_at`; detail in `~/caa-map/trial-new/l4.txt`.
 
-### L5 [x] FIR/UIR boundaries
+### L5 [x] FIR/UIR boundaries — done 9f47b95 (2026-12-18)
 Files: `eaip/export.py`, tests.
 LONDON and SCOTTISH FIR/UIR boundaries already parse and are then skipped. Export them to
 `fir_uir.json` with name, class, limits and boundary. Check: 2-4 records, closed boundaries,
 well-formed; caa-map draws them in a later task.
+Done: `fir_uir.json` exports 4 records; committed 9f47b95 (2026-12-18, pushed). `caa-map` carries it
+data-only until C28.
 
 ### L6 [ ] FMC boundary geometry and chart squawk
 Files: `eaip/export.py`, `eaip/enr21.py`, tests.
@@ -159,12 +169,16 @@ Files: `eaip/export.py`, `eaip/enr21.py`, tests.
 empty. Parse the prose where it is a shape; keep unknown prose in the record rather than guessing.
 Check: fixture records with a parsed boundary and an explicit failure list for the rest.
 
-### L7 [x] AD 2.19 remaining navaid rows (decision + export)
+### L7 [x] AD 2.19 remaining navaid rows (decision + export) — done 9f47b95 (2026-12-18)
 Files: `eaip/export.py`, tests.
 Decide whether ILS/LOC, ILS/GP, ILS/DME, DME, VOR/DME and VOR rows (390 with coordinates) should be
 exported and how they de-duplicate against ENR-4.1. If yes, add a typed `aerodrome_navaids` record
 set without changing the 59 NDB records. Check: counts by type, no duplicate id+coordinates in the
 combination caa-map is meant to draw.
+Done: the 49 DME rows are exported after the unchanged 59 NDBs (`aerodrome_navaids.json` 108
+records); the other row types stay unexported. Only EGNE GAM and EGNT NEW duplicate ENR-4.1
+(ident+coordinates) and are flagged `duplicate_of_enr41` (retained). Committed 9f47b95
+(2026-12-18, pushed).
 
 ### L8 [ ] ENR 5.3 remaining categories and the HIRTA threshold
 Files: `eaip/export.py`, `tests/test_enr53.py`.
