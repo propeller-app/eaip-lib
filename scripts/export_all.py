@@ -16,11 +16,11 @@ With neither ``--date`` nor ``--pages-dir`` the page directory is
 ``.cache/eaip-lib/<date>``; ``--pages-dir`` reads an explicit directory.
 When either option is given, every page must come from that directory; a
 missing required ENR page is an error and nothing is written. The ENR-1.6,
-ENR-2.2, ENR-5.3, ENR-5.5 and ENR-5.6 pages are optional: when one is absent
-the other exports still run and its JSON is not written. When one cannot be
-parsed, its JSON is not written, the reason is reported and the exit code is 1,
-but the other exports still run; stale files for that page are removed in both
-cases.
+ENR-2.2, ENR-5.2, ENR-5.3, ENR-5.5 and ENR-5.6 pages are optional: when one
+is absent the other exports still run and its JSON is not written. When one
+cannot be parsed, its JSON is not written, the reason is reported and the
+exit code is 1, but the other exports still run; stale files for that page
+are removed in both cases.
 """
 import argparse
 import datetime
@@ -33,6 +33,7 @@ from eaip import fetch, vfr
 from eaip.export import (AERIAL_SITES_FAILURES_FILE, AERIAL_SITES_FILE,
                          AERODROME_NAVAIDS_FILE,
                          AERODROME_NAVAIDS_SKIPPED_FILE,
+                         AIAA_ATA_FAILURES_FILE, AIAA_ATA_FILE,
                          BIRD_AREAS_FAILURES_FILE, BIRD_AREAS_FILE,
                          ENR53_HAZARDS_FAILURES_FILE, ENR53_HAZARDS_FILE,
                          FIR_UIR_FILE, FMC_FAILURES_FILE, FMC_FILE,
@@ -42,6 +43,7 @@ from eaip.export import (AERIAL_SITES_FAILURES_FILE, AERIAL_SITES_FILE,
                          NAVAIDS_FILE, NAVAIDS_SKIPPED_FILE,
                          write_aerial_sites_file,
                          write_aerodrome_navaids_file,
+                         write_aiaa_ata_file,
                          write_airfields_file, write_airspace_files,
                          write_bird_areas_file, write_danger_vors_files,
                          write_enr53_hazards_file, write_fmc_file,
@@ -82,6 +84,7 @@ LARS_PAGE = 'EG-ENR-1.6.html'
 MATZ_PAGE = 'EG-ENR-2.2.html'
 AERIAL_PAGE = 'EG-ENR-5.5.html'
 BIRD_PAGE = 'EG-ENR-5.6.html'
+ENR52_PAGE = 'EG-ENR-5.2.html'
 ENR53_PAGE = 'EG-ENR-5.3.html'
 _AD2_FILENAME_RE = re.compile(r'^EG-AD-2\.([A-Za-z0-9]+)\.html$')
 
@@ -292,6 +295,12 @@ def _discard_enr53_hazards_files(out_dir):
         (pathlib.Path(out_dir) / filename).unlink(missing_ok=True)
 
 
+def _discard_aiaa_ata_files(out_dir):
+    """Remove ``aiaa_ata.json`` and its failures file if they exist."""
+    for filename in (AIAA_ATA_FILE, AIAA_ATA_FAILURES_FILE):
+        (pathlib.Path(out_dir) / filename).unlink(missing_ok=True)
+
+
 def _enr53_reference_geometries(boundaries):
     """
     ENR-5.1 parsed boundaries in ENR-5.3 geometry shape, by ident and name.
@@ -345,7 +354,11 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     is absent both are removed and the other exports still run. The optional
     ENR-5.6 page works the same way for ``bird_areas.json`` and
     ``bird_areas_failures.json`` (``bird_areas``, ``bird_area_failures``,
-    ``bird_areas_error``). The optional ENR-5.3 page writes
+    ``bird_areas_error``). The optional ENR-5.2 page writes
+    ``aiaa_ata.json`` and ``aiaa_ata_failures.json`` for the charted AIAA
+    and ATA categories only (``aiaa_ata``, ``aiaa_ata_failures``,
+    ``aiaa_ata_error``); the page's other categories are counted but not
+    exported. The optional ENR-5.3 page writes
     ``enr53_hazards.json`` and ``enr53_hazards_failures.json`` for the charted
     HIRTA, GVS and laser categories (``enr53_hazards``,
     ``enr53_hazard_failures``, ``enr53_hazards_error``); the page's other
@@ -362,6 +375,8 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         'aerial_sites_error': str or None, 'aerial_page': str,
         'bird_areas': [...] or None, 'bird_area_failures': [...],
         'bird_areas_error': str or None, 'bird_page': str,
+        'aiaa_ata': [...] or None, 'aiaa_ata_failures': [...],
+        'aiaa_ata_error': str or None, 'aiaa_ata_page': str,
         'enr53_hazards': [...] or None, 'enr53_hazard_failures': [...],
         'enr53_hazards_error': str or None, 'enr53_page': str,
         'pages_dir': str, 'ad2_pages_read': int, 'enr_sources': {...},
@@ -435,6 +450,19 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     if enr53 is None:
         _discard_enr53_hazards_files(out_dir)
 
+    enr52_path = pathlib.Path(pages_dir) / ENR52_PAGE
+    aiaa_ata = None
+    aiaa_ata_error = None
+    if enr52_path.is_file():
+        try:
+            aiaa_ata = write_aiaa_ata_file(
+                enr52_path.read_text(encoding='utf-8'), str(out_dir),
+                source=(f'ENR-5.2 {date}' if date else 'ENR-5.2'))
+        except ValueError as error:
+            aiaa_ata_error = str(error)
+    if aiaa_ata is None:
+        _discard_aiaa_ata_files(out_dir)
+
     lars_path = pathlib.Path(pages_dir) / LARS_PAGE
     lars = None
     lars_error = None
@@ -507,6 +535,10 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
         'enr53_hazard_failures': enr53['failures'] if enr53 else [],
         'enr53_hazards_error': enr53_error,
         'enr53_page': str(enr53_path),
+        'aiaa_ata': aiaa_ata['aiaa_ata'] if aiaa_ata else None,
+        'aiaa_ata_failures': aiaa_ata['failures'] if aiaa_ata else [],
+        'aiaa_ata_error': aiaa_ata_error,
+        'aiaa_ata_page': str(enr52_path),
         'fmcs': fmc['fmcs'],
         'fmc_failures': fmc['failures'],
         'ad2_failures': failures,
@@ -644,6 +676,23 @@ def main(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
             print(f'  skipped {failure["name"]} (row {row}): '
                   f'{failure["reason"]}', file=sys.stderr)
 
+    aiaa_ata = result['aiaa_ata']
+    if aiaa_ata is None:
+        if result['aiaa_ata_error'] is not None:
+            print(f'{AIAA_ATA_FILE}: not written '
+                  f'({result["aiaa_ata_error"]})')
+        else:
+            print(f'{AIAA_ATA_FILE}: not written '
+                  f'(ENR-5.2 page missing: {result["aiaa_ata_page"]})')
+    else:
+        print(f'{AIAA_ATA_FILE}: {len(aiaa_ata)} entries')
+        print(f'{AIAA_ATA_FAILURES_FILE}: '
+              f'{len(result["aiaa_ata_failures"])} failures')
+        for failure in result['aiaa_ata_failures']:
+            row = failure['row'] if failure['row'] is not None else '-'
+            print(f'  skipped {failure["name"]} (row {row}): '
+                  f'{failure["reason"]}', file=sys.stderr)
+
     print(f'{FMC_FILE}: {len(result["fmcs"])} entries')
     fmc_failures = result['fmc_failures']
     print(f'{FMC_FAILURES_FILE}: {len(fmc_failures)} failures')
@@ -763,12 +812,13 @@ def cli(argv=None):
     """
     Run the command; return 1 when any row or boundary parse failed.
 
-    A missing ENR-1.6, ENR-2.2 or ENR-5.5 page is not a failure: its JSON is
-    simply not written and the exit code is unchanged. An unparseable ENR-1.6,
-    ENR-2.2 or ENR-5.5 page is a failure: its JSON is not written, the reason
-    is printed and the exit code is 1; the other outputs are still written. A
-    military ATZ row failure, or an exact name collision with a civil AD 2.17
-    ATZ, also returns 1 and is reported in ``military_atzs_failures.json``.
+    A missing ENR-1.6, ENR-2.2, ENR-5.2 or ENR-5.5 page is not a failure: its
+    JSON is simply not written and the exit code is unchanged. An
+    unparseable optional page is a failure: its JSON is not written, the
+    reason is printed and the exit code is 1; the other outputs are still
+    written. A military ATZ row failure, or an exact name collision with a
+    civil AD 2.17 ATZ, also returns 1 and is reported in
+    ``military_atzs_failures.json``.
     """
     args = parse_args(argv)
     try:
@@ -799,6 +849,8 @@ def cli(argv=None):
         or result.get('aerial_site_failures')
         or result.get('bird_areas_error')
         or result.get('bird_area_failures')
+        or result.get('aiaa_ata_error')
+        or result.get('aiaa_ata_failures')
         or result.get('vfr_error')
         or result.get('vrp_error')
         or result.get('obstacles_error')

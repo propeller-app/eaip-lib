@@ -137,7 +137,7 @@ Resolve "thence south/north by the arc" from the arc's initial tangent, add a Re
 test, switch `airfield.py` to `parse_ad2_boundary`, delete the now-unused lateral classes. Check:
 `out/` byte-identical, suite green, no `BoundaryError` on the fixture.
 
-### L3 [ ] ENR 5.2 military exercise areas and AIAA/ATA
+### L3 [x] ENR 5.2 military exercise areas and AIAA/ATA
 Files: new `eaip/enr52.py`, `eaip/export.py`, tests first; then `scripts/export_all.py`, tests.
 Parse the table with the ENR-5.1 machinery. Export AIAA/ATA first (9 + 5 records, legend overlays)
 with name, limits, frequency and boundary; decide chart visibility for the remaining 79 rows (MTA,

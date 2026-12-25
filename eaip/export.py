@@ -13,6 +13,8 @@ from eaip.enr21 import _text_with_breaks, parse_enr21, tmz_rmz_flags
 from eaip.enr22 import match_icao, parse_enr22, parse_military_atzs
 from eaip.enr41 import parse_enr41
 from eaip.enr51 import parse_enr51, parse_enr51_boundaries
+from eaip.enr52 import (CHARTED_CATEGORIES as ENR52_CHARTED_CATEGORIES,
+                        parse_enr52, parse_enr52_geometry)
 from eaip.enr53 import (CHARTED_CATEGORIES, parse_enr53,
                         parse_enr53_geometry)
 from eaip.enr55 import parse_enr55, parse_enr55_geometry, parse_enr55_types
@@ -41,6 +43,8 @@ BIRD_AREAS_FILE = 'bird_areas.json'
 BIRD_AREAS_FAILURES_FILE = 'bird_areas_failures.json'
 ENR53_HAZARDS_FILE = 'enr53_hazards.json'
 ENR53_HAZARDS_FAILURES_FILE = 'enr53_hazards_failures.json'
+AIAA_ATA_FILE = 'aiaa_ata.json'
+AIAA_ATA_FAILURES_FILE = 'aiaa_ata_failures.json'
 NAVAIDS_FILE = 'navaids.json'
 NAVAIDS_SKIPPED_FILE = 'navaids_skipped.json'
 AERODROME_NAVAIDS_FILE = 'aerodrome_navaids.json'
@@ -2809,6 +2813,128 @@ def write_enr53_hazards_file(
             json.dump(value, handle, ensure_ascii=False, indent=1)
     return {'enr53_hazards': hazards, 'failures': failures}
 
+
+_ENR52_UPPER_RE = re.compile(r'^(?:FL\d+|UNL|\d+ FT (?:ALT|AGL))$')
+_ENR52_LOWER_RE = re.compile(
+    r'^(?:FL\d+|UNL|\d+ FT (?:ALT|AGL)|SFC)$')
+
+
+def _enr52_limit(limit: typing.Optional[typing.Mapping[str, typing.Any]],
+                 name: str, key: str) -> str:
+    """
+    One printed vertical limit, normalised as in ``danger.json``.
+
+    An absent or unrecognised limit raises instead of being guessed.
+    """
+    text = _danger_text(
+        None if limit is None else limit.get('text'))
+    pattern = _ENR52_UPPER_RE if key == 'upper' else _ENR52_LOWER_RE
+    if pattern.match(text) is None:
+        raise ValueError(f'{name}: unsupported {key} limit {text!r}')
+    return text
+
+
+def export_aiaa_ata(
+        records: typing.Iterable[typing.Mapping[str, typing.Any]],
+        source: str = 'ENR-5.2',
+) -> typing.Tuple[typing.List[dict], typing.List[dict]]:
+    """
+    Export only the charted ENR-5.2 AIAA and ATA records.
+
+    The page's remaining categories (MTA, TRA, TRAG, AARA/ARA, NSGA, ASAC and
+    the navigational flying training approach area) are deliberately omitted;
+    their geometry is not parsed or reported. A charted record whose geometry
+    or vertical limits cannot be read becomes a failure instead of being
+    guessed.
+
+    :param records: Records from :func:`eaip.enr52.parse_enr52`.
+    :param source: Value for each record's ``source`` field.
+    :return: ``(areas, failures)`` in document order. An area has ``name``,
+        ``category`` (``'aiaa'`` or ``'ata'``), ``upper_limit``,
+        ``lower_limit``, ``frequency`` (list of printed MHz strings), and
+        ``boundary`` (closed WGS84 point list). ``approximate`` flags a
+        coastline chord, ``exclusions`` keeps printed exclusion text without
+        subtracting geometry, ``remarks`` is the printed remarks text or
+        None, and ``source`` is the supplied label. A failure has ``row``,
+        ``row_id``, ``name`` and ``reason``.
+    """
+    areas = []
+    failures = []
+    for record in records:
+        if record.get('category') not in ENR52_CHARTED_CATEGORIES:
+            continue
+
+        name = record['name']
+        try:
+            geometry = parse_enr52_geometry(record)
+        except (BoundaryError, ValueError, KeyError) as error:
+            failures.append({
+                'row': record.get('row'),
+                'row_id': record.get('row_id'),
+                'name': name,
+                'reason': f'geometry failed to parse: {error}',
+            })
+            continue
+
+        limits = record.get('limits') or {}
+        try:
+            upper_limit = _enr52_limit(
+                limits.get('upper'), name, 'upper')
+            lower_limit = _enr52_limit(
+                limits.get('lower'), name, 'lower')
+        except ValueError as error:
+            failures.append({
+                'row': record.get('row'),
+                'row_id': record.get('row_id'),
+                'name': name,
+                'reason': str(error),
+            })
+            continue
+
+        areas.append({
+            'name': name,
+            'category': record['category'],
+            'upper_limit': upper_limit,
+            'lower_limit': lower_limit,
+            'frequency': list(record.get('frequency') or []),
+            'boundary': [dict(point) for point in geometry['points']],
+            'approximate': bool(geometry.get('approximate')),
+            'exclusions': list(geometry.get('exclusions') or []),
+            'remarks': record.get('remarks'),
+            'source': source,
+        })
+
+    return areas, failures
+
+
+def write_aiaa_ata_file(
+        html: str,
+        out_dir: str,
+        source: str = 'ENR-5.2',
+) -> typing.Dict[str, list]:
+    """
+    Parse ENR-5.2 and write ``aiaa_ata.json`` plus its failures sidecar.
+
+    Files use UTF-8 and one-space indentation; the directory is created if
+    needed. Row, geometry and limit failures are written, not raised.
+
+    :param html: The eAIP ENR-5.2 HTML document.
+    :param out_dir: Directory to write the files into.
+    :param source: Value for each record's ``source`` field.
+    :return: ``{'aiaa_ata': [...], 'failures': [...]}`` as from
+        :func:`export_aiaa_ata`, with parse failures included in
+        ``failures``.
+    """
+    records, parse_failures = parse_enr52(html)
+    areas, export_failures = export_aiaa_ata(records, source=source)
+    failures = parse_failures + export_failures
+    os.makedirs(out_dir, exist_ok=True)
+    for filename, value in ((AIAA_ATA_FILE, areas),
+                            (AIAA_ATA_FAILURES_FILE, failures)):
+        with open(os.path.join(out_dir, filename), 'w',
+                  encoding='utf-8') as handle:
+            json.dump(value, handle, ensure_ascii=False, indent=1)
+    return {'aiaa_ata': areas, 'failures': failures}
 
 
 def _lars_section(soup: BeautifulSoup):
