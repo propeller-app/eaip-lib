@@ -1,5 +1,6 @@
 import datetime
 import unittest
+from unittest import mock
 
 import eaip
 
@@ -90,6 +91,103 @@ class TestAiracEffectiveDate(unittest.TestCase):
                 self.assertIsInstance(result, datetime.datetime)
                 self.assertIsNone(result.tzinfo)
                 self.assertEqual(result.time(), datetime.time(0, 0))
+
+
+MENU_HTML = """<html><body>
+<div id="AD-2details">
+  <div class="Hx"><a id="EGKRplus">EGKR</a></div>
+  <div class="Hx"><a id="EGLLplus">EGLL</a></div>
+</div>
+</body></html>"""
+
+
+class _FakeResponse:
+    """Minimal stand-in for an ``aiohttp`` response context manager."""
+
+    def __init__(self, body=MENU_HTML):
+        self._body = body
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+    async def text(self):
+        return self._body
+
+
+class _FakeSession:
+    """Records requested URLs and returns the fake menu page."""
+
+    def __init__(self, requested_urls):
+        self.requested_urls = requested_urls
+
+    def get(self, url):
+        self.requested_urls.append(url)
+        return _FakeResponse()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+
+class TestLatestReleaseDiscovery(unittest.IsolatedAsyncioTestCase):
+    """
+    ``__get_current_version`` uses AIRAC arithmetic only: it returns the
+    current effective date and makes no HTTP request.
+    """
+
+    async def _discover(self, today):
+        lookup = getattr(eaip, '__get_current_version')
+        no_http = mock.Mock(side_effect=AssertionError(
+            'latest-release discovery must not make an HTTP request'))
+        with mock.patch.object(eaip, '_today', return_value=today):
+            with mock.patch.object(eaip.aiohttp, 'ClientSession', no_http):
+                result = await lookup()
+        self.assertEqual(no_http.call_count, 0)
+        return result
+
+    async def test_day_before_boundary(self):
+        result = await self._discover(datetime.date(2026, 11, 25))
+        self.assertEqual(result, at_midnight(2026, 10, 29))
+
+    async def test_day_of_boundary(self):
+        result = await self._discover(datetime.date(2026, 11, 26))
+        self.assertEqual(result, at_midnight(2026, 11, 26))
+
+    async def test_day_after_boundary(self):
+        result = await self._discover(datetime.date(2026, 11, 27))
+        self.assertEqual(result, at_midnight(2026, 11, 26))
+
+    async def test_year_end(self):
+        cases = (
+            (datetime.date(2026, 12, 24), datetime.datetime(2026, 12, 24)),
+            (datetime.date(2026, 12, 25), datetime.datetime(2026, 12, 24)),
+            (datetime.date(2027, 1, 20), datetime.datetime(2026, 12, 24)),
+            (datetime.date(2027, 1, 21), datetime.datetime(2027, 1, 21)),
+            (datetime.date(2027, 1, 22), datetime.datetime(2027, 1, 21)),
+        )
+        for today, expected in cases:
+            with self.subTest(today=today):
+                self.assertEqual(await self._discover(today), expected)
+
+    async def test_eaip_date_override_skips_discovery(self):
+        requested_urls = []
+        lookup = mock.AsyncMock(side_effect=AssertionError(
+            'explicit eaip_date must not discover the latest release'))
+        with mock.patch.object(eaip, '__get_current_version', lookup):
+            with mock.patch.object(
+                    eaip.aiohttp, 'ClientSession',
+                    side_effect=lambda: _FakeSession(requested_urls)):
+                icaos = await eaip.get_airfields_icao(
+                    eaip_date=datetime.datetime(2026, 1, 22))
+        self.assertEqual(icaos, ['EGKR', 'EGLL'])
+        self.assertEqual(lookup.await_count, 0)
+        self.assertEqual(requested_urls,
+                         [eaip.EAIP_MENU_URL.format('2026-01-22')])
 
 
 if __name__ == '__main__':

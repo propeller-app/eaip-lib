@@ -1,5 +1,4 @@
 import asyncio
-import calendar
 import datetime
 import os
 import pathlib
@@ -15,7 +14,6 @@ from urllib.parse import urljoin
 from eaip.airfield import Airfield
 from eaip.amendments import remove_noncurrent_amendments
 
-EAIP_INDEX_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/index-en-GB.html'
 EAIP_MENU_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-menu-en-GB.html'
 EAIP_AIRFIELD_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-AD-2.{1}-en-GB.html'
 EAIP_AIRSPACES_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-ENR-2.1-en-GB.html'
@@ -27,36 +25,21 @@ The directory where file-system cache is stored.
 """
 
 
-async def __get_current_version() -> typing.Union[None, datetime.datetime]:
+def _today() -> datetime.date:
+    """Today's local date; patched in tests to pin AIRAC arithmetic."""
+    return datetime.date.today()
+
+
+async def __get_current_version() -> datetime.datetime:
     """
-    Attempts to discover the date for latest release of the eAIP.
+    Return the date of the latest eAIP release from AIRAC arithmetic.
 
-    If release for current month is not found then this method
-    will return ``None``.
+    The current AIRAC effective date is computed with
+    :func:`airac_effective_date` for today; no request is made.
 
-    :return: Date of latest release.
+    :return: AIRAC effective date for today (naive midnight datetime).
     """
-    year, month = datetime.datetime.now().year, datetime.datetime.now().month
-    _, month_len = calendar.monthrange(year, month)
-
-    async with aiohttp.ClientSession() as session:
-        reqs = []
-        for day in range(1, month_len + 1):
-            day_of_month = datetime.datetime(year, month, day)
-            eaip_date = day_of_month.strftime('%Y-%m-%d')
-            url_format = EAIP_INDEX_URL.format(eaip_date)
-
-            async def does_eaip_exist(d, url):
-                async with session.get(url) as resp:
-                    return d if resp.status == 200 else None
-            reqs.append(asyncio.Task(does_eaip_exist(day_of_month, url_format)))
-
-        for result_awaitable in asyncio.as_completed(reqs):
-            result = await result_awaitable
-            if result is not None:
-                for req in reqs:
-                    req.cancel()
-                return result
+    return airac_effective_date(_today())
 
 
 async def __get_airfields_awaitable(eaip_date: datetime.datetime,

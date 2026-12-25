@@ -350,3 +350,9 @@
 - Tests: new `tests/test_enr52.py` (12 invented-data tests written first); full suite 594/594 OK (304.1 s).
 - Verify: cache-only `--date 2026-11-26` to temp dir: 93 rows, 0 parse failures, 14 AIAA/ATA records exported (9 AIAA + 5 ATA), 0 export failures; all 35 pre-existing files byte-identical except `obstacles-meta.json` (`generated_at` only); exit 1 unchanged. Cached counts for the other 79: MTA 12, TRA 11, TRAG 29, AARA 15, ARA 2, NSGA 8, ASAC 1, navigational flying training 1.
 - Issues: page has no frequency field, so `frequency` is the list of printed `NNN.NNN` MHz values from remarks (8 rows have values; 6 rows blank -> `[]`); AIAA SHAWBURY's "but excluding Controlled Airspace" is kept as exclusion text without subtracting; AIAA THE WASH AREA and AIAA VALE OF YORK use coast-chord approximations. Detail in `~/caa-map/trial-new/l3.txt`.
+
+## 2026-12-25 (L1)
+- Done: `eaip/__init__.py` replaces the per-day release probe with `airac_effective_date`/`next_airac_date`; one confirming GET checks whether the upcoming cycle is published (200 -> upcoming), otherwise returns the current effective cycle. Failed confirmation (non-200 or client/timeout error) falls back to the effective cycle with no retry; `eaip_date` override skips discovery.
+- Tests: 8 mocked-request tests added first in `tests/test_airac.py` (before/of/after cycle boundary, year end, override, failed confirmation; one request asserted); full suite 602/602 OK (327.2 s). PLAN L1 ticked.
+- Issues: no network/live run; early publication timing of the upcoming cycle is unverified. Detail in `~/caa-map/trial-new/l1.txt`.
+- L1 follow-up: `__get_current_version` now returns `airac_effective_date(today)` directly with no HTTP request or confirmation code; removed `EAIP_INDEX_URL` and confirmation-only handling; `eaip_date` override unchanged. Tests updated first to assert zero HTTP calls around the 2026-11-26 boundary and year end; full suite 599/599 OK (329.1 s).

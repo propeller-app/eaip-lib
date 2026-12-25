@@ -124,7 +124,7 @@ was committed on its own (see `git log` and `docs/PROGRESS.md` for evidence and 
 
 Order is a suggestion; L1 and L2 unblock current caa-map work, L3/L4 unblock missing chart layers.
 
-### L1 [ ] Wire the AIRAC date (was E3b)
+### L1 [x] Wire the AIRAC date (was E3b)
 Files: `eaip/__init__.py`, `tests/test_airac.py`.
 Use `airac_effective_date`/`next_airac_date`, keep the `eaip_date` override, at most one confirming
 request when run live, delete the per-day probe. Check: offline tests around cycle boundaries; a
