@@ -356,3 +356,8 @@
 - Tests: 8 mocked-request tests added first in `tests/test_airac.py` (before/of/after cycle boundary, year end, override, failed confirmation; one request asserted); full suite 602/602 OK (327.2 s). PLAN L1 ticked.
 - Issues: no network/live run; early publication timing of the upcoming cycle is unverified. Detail in `~/caa-map/trial-new/l1.txt`.
 - L1 follow-up: `__get_current_version` now returns `airac_effective_date(today)` directly with no HTTP request or confirmation code; removed `EAIP_INDEX_URL` and confirmation-only handling; `eaip_date` override unchanged. Tests updated first to assert zero HTTP calls around the 2026-11-26 boundary and year end; full suite 599/599 OK (329.1 s).
+
+## 2026-12-26 (L13)
+- Done: `eaip/enr41.py:_parse_type` joins a printed type that continues on following lines starting with `/` (`VOR` + `/DME` -> `VOR/DME`); row-id mismatch and unknown-type checks stay strict. Tests first in `tests/test_enr41.py` (split VOR/DME, unsplit VOR/DME, plain VOR, genuine mismatch raises); targeted 19/19, full suite 603/603 OK (312.0 s).
+- Verify: cache-only export `--date 2026-12-24` to a temp dir ran to the end (exit 1): all 54 ENR-4.1 rows parse with ADN `VOR/DME`, 0 ENR failures; failure is Woodvale VFR row 546, sidecar entries are 1 `tmz_rmz_failures` (LAND'S END RMZ EGHC), 11 `skipped_airspaces`, 33 `vors_skipped`, 1193 `danger_skipped`; detail in `~/caa-map/trial-new/l13.txt`.
+- Issues: Woodvale VFR `121` and LAND'S END RMZ boundary parse remain open (documented); no network, no commit.

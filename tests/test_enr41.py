@@ -279,3 +279,26 @@ class TestEnr41Strictness(unittest.TestCase):
                          'VOR/DME')
         with self.assertRaisesRegex(ValueError, 'unknown type'):
             _parse_type('ABERDEEN\n\nTACAN', 'NAV-TACAN-XXX')
+
+    def test_type_split_across_lines(self):
+        self.assertEqual(
+            _parse_type('ABERDEEN\n\nVOR\n/DME\n\n0.04°E (2027)',
+                        'NAV-VORDME-ADN'),
+            'VOR/DME')
+
+    def test_type_unsplit_vor_dme(self):
+        self.assertEqual(
+            _parse_type('ABERDEEN\n\nVOR/DME\n\n0.04°E (2027)',
+                        'NAV-VORDME-ADN'),
+            'VOR/DME')
+
+    def test_type_plain_vor(self):
+        self.assertEqual(
+            _parse_type('PERTH\n\nVOR\n\n0.30°W (2027)', 'NAV-VOR-PTH'),
+            'VOR')
+
+    def test_type_mismatch_still_raises(self):
+        with self.assertRaisesRegex(ValueError, 'disagrees with row id'):
+            _parse_type('ABERDEEN\n\nVOR/DME', 'NAV-DME-ADN')
+        with self.assertRaisesRegex(ValueError, 'disagrees with row id'):
+            _parse_type('ABERDEEN\n\nVOR\n/DME', 'NAV-VOR-ADN')

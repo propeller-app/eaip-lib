@@ -86,6 +86,10 @@ def _parse_type(cell_text: str, row_id: typing.Optional[str]) -> str:
     if len(lines) < 2:
         raise ValueError(f'{row_id}: cannot find type')
     type_text = lines[1]
+    index = 2
+    while index < len(lines) and lines[index].startswith('/'):
+        type_text += lines[index]
+        index += 1
     if type_text not in _TYPE_COMPONENTS:
         raise ValueError(f'{row_id}: unknown type {type_text!r}')
     if row_id:

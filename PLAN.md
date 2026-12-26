@@ -210,6 +210,15 @@ the committed caa-map `data/full` counts, except for documented differences.
 Confirm that storing derived JSON and a rendered chart is acceptable under the NATS terms and the
 CAA artwork licence before any full output is published. No code change.
 
+### L13 [x] ENR 4.1 type split across lines — done 2026-12-26
+Files: `eaip/enr41.py`, `tests/test_enr41.py`, `PLAN.md`, `docs/PROGRESS.md`.
+Join a printed type continued on a following line starting with `/` (2026-12-24 ADN prints
+`VOR` then `/DME`); keep the row-id mismatch and unknown-type checks strict.
+Done: `_parse_type` joins `/` continuation lines; tests first for split/unsplit VOR/DME,
+plain VOR and mismatch; full suite 603/603 OK. Cache export `--date 2026-12-24` runs to the
+end (exit 1 only Woodvale VFR; `tmz_rmz_failures.json` still has LAND'S END RMZ); detail in
+`~/caa-map/trial-new/l13.txt`.
+
 ## Working method
 
 - Session prompt: "Read AGENTS.md and PLAN.md. Do task <ID> only. Stop and report when done."
