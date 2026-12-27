@@ -219,6 +219,21 @@ plain VOR and mismatch; full suite 603/603 OK. Cache export `--date 2026-12-24` 
 end (exit 1 only Woodvale VFR; `tmz_rmz_failures.json` still has LAND'S END RMZ); detail in
 `~/caa-map/trial-new/l13.txt`.
 
+### L14 [x] AD 2.17 multiline limits and airfields source date — done 2026-12-27
+Files: `eaip/export.py`, `scripts/export_all.py`, `tests/test_export_ad2.py`,
+`tests/test_export_airfields.py`, `PLAN.md`, `docs/PROGRESS.md`.
+The 2026-12-24 EGGW AD 2.17 cell prints `Upper limit:` / `3500` / `FT` / `ALT` on
+separate lines; parse it without losing the unit, and use the exported page date
+for `airfields.json` `source`. Check: `LONDON LUTON CTR` export is
+`3500 FT ALT`, all `airfields.json` sources say `2026-12-24`, no other bare-number
+limits, full suite green.
+Done: `_ad2_limits` collapses whitespace and stops captures at the next label;
+`export_all` passes the `--date` (or manifest date) to the airfields source;
+tests first, targeted 94/94, full suite 605/605 OK. Cache export `--date 2026-12-24`
+differs from L13 only in `ctrs.json` LONDON LUTON CTR upper_limit,
+`airfields.json` source across 116 records, and `obstacles-meta.json` timestamp;
+detail in `~/caa-map/trial-new/l14.txt`.
+
 ## Working method
 
 - Session prompt: "Read AGENTS.md and PLAN.md. Do task <ID> only. Stop and report when done."

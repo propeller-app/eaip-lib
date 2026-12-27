@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import pathlib
 import tempfile
 import unittest
@@ -379,6 +380,27 @@ class TestExportAirfields(unittest.TestCase):
             self.assertEqual(records, result['airfields'])
             self.assertEqual([record['id'] for record in records],
                              ['EGKK', 'EGKR'])
+
+    def test_export_all_airfields_source_uses_page_date(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                tempfile.TemporaryDirectory() as out:
+            root = pathlib.Path(directory) / 'cache'
+            pages = root / '2026-12-24'
+            pages.mkdir(parents=True)
+            for name in ('EG-ENR-2.1.html', 'EG-ENR-4.1.html',
+                         'EG-ENR-5.1.html', 'EG-AD-2.EGKR.html'):
+                os.symlink(FIXTURES / name, pages / name)
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                result = main(out_dir=out, fixtures_dir=FIXTURES,
+                              date='2026-12-24', cache_root=root)
+            self.assertEqual(result['airfields'][0]['source'],
+                             'UK eAIP AIRAC 2026-12-24')
+            records = json.loads(
+                (pathlib.Path(out) / 'airfields.json').read_text(
+                    encoding='utf-8'))
+            self.assertEqual(records[0]['source'],
+                             'UK eAIP AIRAC 2026-12-24')
 
 
 if __name__ == '__main__':

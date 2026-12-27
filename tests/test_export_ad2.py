@@ -592,6 +592,22 @@ class TestExportAD2Strictness(unittest.TestCase):
         self.assertTrue(all(entry['icao'] == 'EGZZ'
                             for entry in result['failures']))
 
+    def test_ctr_limits_split_across_lines_keep_unit(self):
+        row = [
+            'LONDON LUTON CTR\n'
+            'A circle, 2 NM radius, centred at 515229N 0002206W',
+            'Upper limit:\n3500\nFT\nALT\nLower limit:\nSFC',
+            'D', '-', '6000 FT', '-', '-',
+        ]
+        with mock.patch('eaip.get_airfield_from_raw_html',
+                        return_value=_fake_airfield('EGGW', [row])):
+            result = export_ad2_airspaces(
+                {'EG-AD-2.EGGW.html': 'ignored'})
+
+        entry = result['ctrs'][0]
+        self.assertEqual(entry['upper_limit'], '3500 FT ALT')
+        self.assertEqual(entry['lower_limit'], 'SFC')
+
     def test_numbered_ctr_export_keeps_printed_name(self):
         with mock.patch('eaip.get_airfield_from_raw_html',
                         return_value=_fake_airfield(

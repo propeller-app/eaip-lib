@@ -33,6 +33,7 @@ from eaip import fetch, vfr
 from eaip.export import (AERIAL_SITES_FAILURES_FILE, AERIAL_SITES_FILE,
                          AERODROME_NAVAIDS_FILE,
                          AERODROME_NAVAIDS_SKIPPED_FILE,
+                         _AIRFIELDS_SOURCE,
                          AIAA_ATA_FAILURES_FILE, AIAA_ATA_FILE,
                          BIRD_AREAS_FAILURES_FILE, BIRD_AREAS_FILE,
                          ENR53_HAZARDS_FAILURES_FILE, ENR53_HAZARDS_FILE,
@@ -130,6 +131,22 @@ def _manifest_warnings(pages_dir, date):
             f'manifest.json date {found!r} differs from --date {date!r}'
         ]
     return []
+
+
+def _airfields_source(pages_dir, date):
+    """The airfields.json source label for the exported page set."""
+    if date is not None:
+        return f'UK eAIP AIRAC {date}'
+    manifest = pathlib.Path(pages_dir) / 'manifest.json'
+    if manifest.is_file():
+        try:
+            data = json.loads(manifest.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            data = None
+        found = data.get('eaip_date') if isinstance(data, dict) else None
+        if isinstance(found, str) and found:
+            return f'UK eAIP AIRAC {found}'
+    return _AIRFIELDS_SOURCE
 
 
 def _read_enr_documents(pages_dir):
@@ -400,7 +417,9 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     out_dir = pathlib.Path(out_dir)
     airspaces = write_airspace_files(
         documents['ENR-2.1'], str(out_dir), ad2_pages=ad2_pages)
-    airfields = write_airfields_file(ad2_pages, str(out_dir))
+    airfields = write_airfields_file(
+        ad2_pages, str(out_dir),
+        source=_airfields_source(pages_dir, date))
     fmc = write_fmc_file(ad2_pages, str(out_dir))
     danger_vors = write_danger_vors_files(
         documents['ENR-5.1'], documents['ENR-4.1'], str(out_dir))

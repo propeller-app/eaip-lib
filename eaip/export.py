@@ -87,8 +87,12 @@ _AD2_SECTION = 'AD 2.17'
 # AD-2 fixtures are parsed offline; this date only affects the (unused here)
 # chart links that get_airfield_from_raw_html builds.
 _AD2_EAIP_DATE = datetime.datetime(2026, 1, 22)
-_UPPER_LIMIT_RE = re.compile(r'Upper limit:\s*(.+)', re.IGNORECASE)
-_LOWER_LIMIT_RE = re.compile(r'Lower limit:\s*(.+)', re.IGNORECASE)
+_UPPER_LIMIT_RE = re.compile(
+    r'Upper limit:\s*(.*?)(?=\s*(?:Lower limit:|Minimum limit:|Class:|$))',
+    re.IGNORECASE)
+_LOWER_LIMIT_RE = re.compile(
+    r'Lower limit:\s*(.*?)(?=\s*(?:Minimum limit:|Class:|$))',
+    re.IGNORECASE)
 _CLASS_SPLIT_RE = re.compile(r'[^A-Za-z]+')
 _AD2_FILENAME_RE = re.compile(r'^EG-AD-2\.([A-Za-z0-9]+)\.html$')
 _AIRFIELDS_SOURCE = 'UK eAIP AIRAC 2026-11-26'
@@ -490,8 +494,9 @@ def _ad2_limits(airspace: typing.Any, name: str) -> typing.Tuple[str, str]:
     The AD 2.17 upper/lower limits, normalised by the ENR-2.1 limit formatter.
     """
     text = airspace.data[1] if len(airspace.data) > 1 else ''
-    upper = _UPPER_LIMIT_RE.search(text or '')
-    lower = _LOWER_LIMIT_RE.search(text or '')
+    text = ' '.join(str(text or '').split())
+    upper = _UPPER_LIMIT_RE.search(text)
+    lower = _LOWER_LIMIT_RE.search(text)
     if upper is None or lower is None:
         raise ValueError(f'{name}: missing vertical limit')
     return (_normalise_limit(upper.group(1), name),
