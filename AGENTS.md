@@ -18,7 +18,9 @@ It is the data source for the sibling project ../caa-map, which draws a 1:500,00
 - End each session by appending 3-5 lines to docs/PROGRESS.md: done / next / issues.
 
 ## Commands
-- Tests: `uv run python -m unittest discover -s tests` (test files must be named test_*.py)
+- Tests: `uv run python -m unittest discover -s tests` (test files must be named test_*.py; 605 offline tests)
+- Offline export: `PYTHONPATH=. uv run python scripts/export_all.py` (fixtures) or `--date 2026-12-24 --out-dir <dir>` (reads `.cache/eaip-lib/<date>/`, no network)
+- Fetch (live, only when told): `PYTHONPATH=. uv run python scripts/fetch_eaip.py --date <date> --pages enr|ad2|all`
 - Docs: `make -C docs html` (only when told)
 
 ## Working from PLAN.md

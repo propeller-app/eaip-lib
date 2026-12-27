@@ -4,13 +4,16 @@ Goal: extract everything caa-map needs from the NATS eAIP and export it as JSON 
 (see ../PLAN.md data contract). Tasks are small and independent. One per session.
 Fixtures are saved eAIP pages in tests/fixtures/. The human saves them; never fetch from the network.
 
-State at 2026-12-20: `eaip/fetch.py` fetches 12 ENR pages plus the menu and 116 AD 2 pages into an
-AIRAC cache; parsers cover ENR 1.6, 2.1, 2.2, 4.1, 5.1, 5.3, 5.5, 5.6 and AD 2. `scripts/export_all.py`
-writes 33 JSON files from one cache: 21 data files (19 direct renderer inputs, `obstacles-meta.json`
-and `matz_raw.json`) plus 12 failure/skipped sidecars. `caa-map` converts `matz_raw.json` to
-`matz.json` and carries `fir_uir.json` data-only, giving 20 data files in `data/full`; `tests/` runs
-offline: 569 tests. L5 and L7 are done and committed (9f47b95, pushed): `aerodrome_navaids.json` has
-108 records (59 NDB + 49 DME) and `fir_uir.json` has 4 records.
+State at 2026-12-27: HEAD ff7acbe (L14; working tree clean). `eaip/fetch.py` fetches 12 ENR pages plus
+the menu and 116 AD 2 pages into an AIRAC cache; parsers cover ENR 1.6, 2.1, 2.2, 3.1, 3.2, 4.1,
+4.4 (fetched, not parsed), 5.1, 5.2, 5.3, 5.5, 5.6 and AD 2. `scripts/export_all.py` writes 37 JSON
+files from one cache (2026-12-24 export): 23 data/meta files (19 direct renderer inputs,
+`obstacles-meta.json`, `matz_raw.json`, `tmz_rmz.json`, `aiaa_ata.json`) plus 14 failure/skipped
+sidecars. `caa-map` converts `matz_raw.json` to `matz.json` and carries `fir_uir.json` data-only,
+giving 20 data files in `data/full`; `tmz_rmz.json` and `aiaa_ata.json` are not yet copied there
+(caa-map C43). `tests/` runs offline: 605 tests (full suite 605/605 OK 2026-12-27). L1, L3, L4, L5,
+L7, L13 and L14 are done and committed; `.cache/eaip-lib/2026-12-24` exists (fetched 2026-12-25),
+VFR 2026-10-29, VRP 2026-09-03, obstacles 2026-11-26 caches exist.
 
 Commands:
 - Tests: `uv run python -m unittest discover -s tests` (files named test_*.py).
@@ -18,59 +21,65 @@ Commands:
 - Export a cached AIRAC date: `PYTHONPATH=. uv run python scripts/export_all.py --date 2026-11-26 --out-dir out-live`.
 - Fetch (live, only when told): `PYTHONPATH=. uv run python scripts/fetch_eaip.py --date <date> --pages enr|ad2|all`.
 
-## Known issues (verified or last observed 2026-12-20)
+## Known issues (verified or last observed 2026-12-27)
 
-- **ABERDEEN CTA 3 is skipped**: the live 2026-11-26 ENR-2.1 markup leaves an incomplete arc
-  (`radiuscentred onto`); it is reported in `enr_failures.json`. A straight-edge theory is unverified;
-  do not guess a radius or centre. Open.
 - **Woodvale VFR row fails**: the NAV row prints FREQ `121`, but ENR-5.5/2.2 print Woodvale Radio
-  channel 121.005 and there is no cached AD 2 EGOW page. Left failing rather than guessed. Open.
-- **Danger AUP/UUP records are not exported**: `export_danger` exports UNL (E79) but still sends 227
-  `As Per AUP / UUP` records to `danger_skipped.json`, together with 812 `uas_only` records. The chart
-  has no agreed boundary/label treatment for AUP records. Open.
-- **ENR 5.2 is fetched but not parsed**: no parser/export for MTA, TRA, TRAG, AIAA, ATA, ARA/AARA or
-  NSGA. AIAA/ATA are the chart-legend overlays; the rest need a chart-visibility decision.
+  channel 121.005 and there is no cached AD 2 EGOW page. Left failing rather than guessed. The
+  2026-12-24 export exits 1 on this row (1 VFR failure); no VFR failure sidecar is written. Open (L10).
+- **LAND'S END RMZ boundary fails**: AD 2.17 arc centre contains `(STM NDB)`, so
+  `parse_ad2_boundary` rejects it; the record is exported with `boundary: null` + `boundary_text`
+  and reported in `tmz_rmz_failures.json` (1 record, EGHC). Open (L10).
+- **ABERDEEN CTA 3 is restored on 2026-12-24**: the newer ENR-2.1 page parses, `enr_failures.json`
+  is empty and `ctas.json` has 383 entries (was 382 on 2026-11-26). The 2026-11-26 incomplete arc
+  (`radiuscentred onto`) is historical.
+- **Danger AUP/UUP records are not exported**: `export_danger` exports UNL (E79) but sends 227
+  `As Per AUP / UUP` Danger Area records to `danger_skipped.json`, together with 966 `uas_only`
+  Restricted Area records (1,193 total on 2026-12-24; was 227 + 812 = 1,039 on 2026-11-26). The chart
+  has no agreed boundary/label treatment for AUP records. Open decision.
+- **ENR 5.2 exports AIAA/ATA only (L3)**: 14 records (9 AIAA + 5 ATA) exported to `aiaa_ata.json`,
+  0 failures; 6 rows have blank frequency lists. The other 79 parsed rows are not exported pending a
+  chart-visibility decision (MTA 12, TRA 11, TRAG 29, AARA 15, ARA 2, NSGA 8, ASAC 1, NFT 1) — L15.
 - **ENR 3.1, 3.2 and 4.4 are fetched but not parsed** (E140). They are the route tables and the
   significant-point name-code list; only needed if caa-map asks for route/point labels.
-- **ENR 5.3 exports only three categories**: HIRTA, GVS and laser (94 records, 95 after E133). The
-  page's ranges, flares, exercise/technical areas and other categories are parsed but deliberately
-  not exported. 29 of the 38 HIRTAs are below the legend's 0.5 NM chart threshold — undecided.
-- **CTR frequency and squawk**: AD 2 CTRs get AD 2.22 FMC values (E17–E19), 26 exported squawks in
-  the 2026-11-26 data. ENR-2.1 airspace still exports an empty `squawk` (the page carries no
-  machine-readable code), and 268 of the 421 CTA/TMA entries have a blank chart frequency by the
-  E8e rule (109 verified by hand).
+- **ENR 5.3 exports only three categories**: HIRTA, GVS and laser (96 records on 2026-12-24: HIRTA 38,
+  GVS 40, laser 18; was 95 before the 2026-12-24 Malvern laser site). The page's ranges, flares,
+  exercise/technical areas and other categories are parsed but deliberately not exported. 29 of the
+  38 HIRTAs are below the legend's 0.5 NM chart threshold — undecided (L8).
+- **CTR frequency and squawk**: AD 2 CTRs get AD 2.22 FMC values (E17–E19), 26 CTRs have exported
+  squawks on 2026-12-24. ENR-2.1 airspace still exports an empty `squawk` (the page carries no
+  machine-readable code), and 268 of the 422 CTA/TMA entries have a blank chart frequency by the
+  E8e rule (109 verified by hand; was written as 421).
 - **Prestwick CTA 1–6 frequency is unverified**: the chart rule predicts 129.455 over the eAIP
   124.630 and `frequency_verified` is False (E8d/E8e).
-- **E3b is open**: latest-release discovery still probes one request per day of the current month
-  (~30 requests) in `eaip/__init__.py:__get_current_version`; the AIRAC arithmetic exists but is not
-  wired in.
-- **E5c is open**: compass-worded arcs still raise `BoundaryError`; `eaip/airfield.py` still uses the
-  legacy `eaip/airspace/lateral/` classes (`Line`, `Arc`, `Parallel`, `Circle`) rather than
+- **L1/E3b is settled**: `__get_current_version` now returns `airac_effective_date(today)` with zero
+  HTTP requests; the per-day probe is gone. `eaip_date` override still skips discovery.
+- **E5c is open (L2)**: compass-worded arcs still raise `BoundaryError`; `eaip/airfield.py` still uses
+  the legacy `eaip/airspace/lateral/` classes (`Line`, `Arc`, `Parallel`, `Circle`) rather than
   `boundary.py`, and `Line.end` still reads the next lateral line.
-- **Exclusions held in remarks are unread**: BELFAST TMA 1 ("But excluding the Belfast CTR") and
-  BRIZE NORTON CTR ("excluding any Airspace which is within the ATZ of Oxford Aerodrome") have
-  `exclusions == []`.
+- **Exclusions held in remarks are unread**: verified on 2026-12-24 data — BELFAST TMA 1 ("But
+  excluding the Belfast CTR") and BRIZE NORTON CTR ("excluding any Airspace which is within the ATZ
+  of Oxford Aerodrome") have `exclusions == []`.
 - **L975 Crossing Area** remains unverified: the fixture remarks say "bounded by straight lines
   joining ..."; E6/E8 did not resolve whether they describe a different shape.
-- **AD 2.19 exports NDB and DME rows only** (59 NDB, 49 DME). The other 282 rows with coordinates
-  (ILS/LOC 84, ILS/GP 81, ILS/DME 45, VOR/DME 71, VOR 1, TACAN 0) are not exported; the 49 DMEs
-  stay in the export and are flagged `duplicate_of_enr41` when ENR-4.1 has the same ident and
+- **AD 2.19 exports NDB and DME rows only** (59 NDB, 49 DME; L7 done). The other 282 rows with
+  coordinates (ILS/LOC 84, ILS/GP 81, ILS/DME 45, VOR/DME 71, VOR 1, TACAN 0) are not exported; the
+  49 DMEs stay in the export and are flagged `duplicate_of_enr41` when ENR-4.1 has the same ident and
   coordinates (only EGNE GAM and EGNT NEW).
 - **AD 2.19 DME elevation is not exported**: all 49 DME rows print an elevation (`NNN FT`) but the
-  record has no elevation field.
-- **DME remark text lines run together without spaces**: AD 2.19 remark cells with `<br/>` lines
-  concatenate without a separator (same as the 59 NDBs); EGCC IMC is `-` (1 null remark).
+  record has no elevation field (L16).
+- **DME/NDB remark text lines run together without spaces**: AD 2.19 remark cells with `<br/>` lines
+  concatenate without a separator (same as the 59 NDBs); EGCC IMC is `-` (1 null remark) (L16).
 - **Pickle cache** at `~/.cache/eaip-lib` can break across code changes and has no expiry
   (`eaip/__init__.py`). The fetched-HTML cache is separate and repo-local
-  (`.cache/eaip-lib/<date>/`).
-- **`Airfield.ppr` is still hardcoded `False`** (`eaip/airfield.py`).
+  (`.cache/eaip-lib/<date>/`) (L16).
+- **`Airfield.ppr` is still hardcoded `False`** (`eaip/airfield.py`) (L16).
 
 ## Tasks E1–E15 (historical, all settled except E3b and E5c)
 
 ### E1 [x] Offline airfield test — fixture-based, no network.
 ### E2 [x] Fix missing await in get_airfields_icao — test offline by patching the version lookup.
 ### E3 [x] Compute the AIRAC date instead of probing — arithmetic added; not wired in (see E3b).
-### E3b [ ] Wire AIRAC arithmetic into latest-release discovery: use `airac_effective_date`/`next_airac_date`, keep the `eaip_date` override, at most one confirming request when run live, remove the ~30-request probe.
+### E3b [x] Wire AIRAC arithmetic into latest-release discovery — done by L1 (2026-12-25): `__get_current_version` returns `airac_effective_date(today)` with zero HTTP requests; `eaip_date` override kept.
 ### E4 [x] ENR-2.1 table to raw records — 419 fixture records, vertical limits as a `bands` list.
 ### E5a [x] Boundary geometry: vertices, arcs, latitude lines — 416/419 fixture records parse.
 ### E5b [x] Boundary geometry: exclusions and same-extent references.
@@ -102,9 +111,10 @@ secondary/emergency dropped, largest DOC wins; `frequency`, `frequency_eaip`, `f
 ### E14 [x] Numbered and compass-suffixed CTRs from AD 2.17 (live ctrs 25 -> 34, atzs 106).
 ### E15 [x] Duplicate-name guard in `parse_boundaries` and plan update.
 
-## Work done since this plan was last updated (2026-12-01 → 2026-12-20)
+## Work done since this plan was last updated (2026-12-01 → 2026-12-27)
 
-The plan above stopped at E15; the work actually carried the suite from 261 to 569 tests. Each item
+The plan above stopped at E15; the work actually carried the suite from 261 to 605 tests (569 at the
+2026-12-20 snapshot). Each item
 was committed on its own (see `git log` and `docs/PROGRESS.md` for evidence and cache-diff numbers).
 
 | Area | Tasks | Outcome |
@@ -118,11 +128,17 @@ was committed on its own (see `git log` and `docs/PROGRESS.md` for evidence and 
 | ENR 5.2/5.3/5.5/5.6 | E76, E86, E97, E105, E133 | All four pages fetched. ENR 5.5 -> `aerial_sites.json` (380; 12 activity types); ENR 5.6 -> `bird_areas.json` (19); ENR 5.3 -> `enr53_hazards.json` (HIRTA 38, GVS 40, laser 17 after E133); same-extent geometry resolved for MOD PORTON DOWN. |
 | Navaids | E118, E119, L5, L7 | ENR-4.1 `navaids.json` (31 DME + 2 NDB); AD 2.19 `aerodrome_navaids.json` (108 records: 59 NDB on 53 aerodromes + 49 DME, GAM/NEW flagged `duplicate_of_enr41`); `fir_uir.json` (4 records). |
 | Fetch coverage | E76, E140 | ENR 5.2/5.3/5.5/5.6 and ENR 3.1/3.2/4.4 added to `ENR_PAGES` (12 ENR pages). |
-| Tests | all | 261 -> 569 tests; default `out/` remains byte-identical unless the export changed by design. |
+| L-series follow-up (2026-12-20 → 2026-12-27) | L1, L3, L4, L13, L14 | L1 zero-request AIRAC discovery; L3 `enr52.py` + `aiaa_ata.json` (14 records, 0 failures; 79 other rows unexported); L4 TMZ/RMZ flags on 22 CTA + 10 TMA and `tmz_rmz.json` (7 records, 1 failure LAND'S END RMZ); L13 ENR-4.1 split type across lines; L14 multiline AD 2.17 limits + dated `airfields.json` source. Latest cache export `--date 2026-12-24` writes 37 JSON files and exits 1 only on Woodvale VFR row 546 (plus LAND'S END RMZ sidecar). |
+| Tests | all | 261 -> 605 tests (full suite 605/605 OK on 2026-12-27); default `out/` remains byte-identical unless the export changed by design. |
 
 ## Work to be done
 
-Order is a suggestion; L1 and L2 unblock current caa-map work, L3/L4 unblock missing chart layers.
+**Open task order (value and dependency):** L16 (small export/airfield defect clean-up), L10 (Woodvale
++ LAND'S END RMZ failure policy/pin), L11 (cross-repo hand-off recipe + export docstring), L15 (ENR 5.2
+other 79 rows visibility — decision), L9 (hospital/VFR HELI dedup key — unblocks caa-map C34), L8
+(ENR 5.3 categories/HIRTA threshold — decision), L6 (FMC geometry/squawk — unblocks caa-map C30), L2
+(compass arcs/legacy lateral classes), L12 (publication/licence, with caa-map C40). Tasks E1–E15 are
+settled except E5c (now L2).
 
 ### L1 [x] Wire the AIRAC date (was E3b)
 Files: `eaip/__init__.py`, `tests/test_airac.py`.
@@ -193,18 +209,22 @@ explicit link or de-duplication key (name + coordinates) so the renderer does no
 at one site. Check: match report on the cached page, no records dropped from either file.
 
 ### L10 [ ] Resolve the two failing records or document them permanently
-Files: `eaip/enr21.py`/`eaip/vfr.py` only if a real fix is found; otherwise docs.
-ABERDEEN CTA 3 (incomplete arc) and Woodvale VFR `121` are the only current export failures. Do not
-guess a radius/centre or a frequency. Either fix from a newer page or add a permanent
-`docs/PROGRESS.md` note and a test that pins the failure reason. Check: export exit 1 is either gone
-or explained by name.
+Files: `eaip/vfr.py`/`eaip/export.py`/`eaip/airspace/boundary.py` only if a real fix is found;
+otherwise docs/tests.
+Woodvale VFR row 546 `frequency '121'` and LAND'S END RMZ (EGHC) arc centre `(STM NDB)` in AD 2.17
+are the current export failures. (ABERDEEN CTA 3 parses on 2026-12-24.) Do not guess a radius,
+centre or frequency. Either fix from a newer page or add a permanent `docs/PROGRESS.md` note and a
+test pinning each failure reason; `tmz_rmz_failures.json` stays 1 and the VFR failure is reported on
+stderr/log. Check: export exit 1 is either gone or explained by name.
 
 ### L11 [ ] Cross-repo data hand-off
-Files: `docs/OVERVIEW.md`, `docs/PROGRESS.md`, `../caa-map/PLAN.md` only if asked.
+Files: `scripts/export_all.py` docstring, `docs/OVERVIEW.md`, `docs/PROGRESS.md` only if asked.
 Keep a documented recipe for a full refresh: fetch (`--date`), export (`--out-dir`), assemble
-(`caa-map/tools/assemble_data.py`), then caa-map's `check_full.sh`. Note in the export docstring
-which files are renderer inputs and which are sidecars. Check: a fresh cache + export reproduces
-the committed caa-map `data/full` counts, except for documented differences.
+(`caa-map/tools/assemble_data.py`), then caa-map's `check_full.sh`. State in the export docstring
+which of the current 37 JSON files are renderer inputs/data files and which are sidecars (update
+the stale 33/21/12 counts; include `tmz_rmz.json` and `aiaa_ata.json` and their failures). Use a
+persistent export source directory rather than `/tmp` if agreed. Check: a fresh cache + export
+reproduces the committed caa-map `data/full` counts, except for documented differences.
 
 ### L12 [ ] Publication/licence decision (with caa-map)
 Confirm that storing derived JSON and a rendered chart is acceptable under the NATS terms and the
@@ -233,6 +253,20 @@ tests first, targeted 94/94, full suite 605/605 OK. Cache export `--date 2026-12
 differs from L13 only in `ctrs.json` LONDON LUTON CTR upper_limit,
 `airfields.json` source across 116 records, and `obstacles-meta.json` timestamp;
 detail in `~/caa-map/trial-new/l14.txt`.
+
+### L15 [ ] ENR 5.2 remaining 79 rows: visibility decision and export
+Files: `eaip/enr52.py`, `eaip/export.py`, `scripts/export_all.py`, tests.
+Decide with James which of the 79 parsed non-AIAA/ATA rows (MTA 12, TRA 11, TRAG 29, AARA 15, ARA 2,
+NSGA 8, ASAC 1, NFT 1) are chart-visible; export only the decided categories to a documented
+file/sidecar without changing `aiaa_ata.json`. Check: fixture counts, explicit unexported list, no
+other output changes.
+
+### L16 [ ] Export/airfield defect clean-up
+Files: `eaip/export.py`, `eaip/airfield.py`, `eaip/__init__.py`, tests.
+Fix the small known defects: export AD 2.19 DME elevation (all 49 rows print `NNN FT`), join NDB/DME
+remark `<br/>` lines with spaces, parse `Airfield.ppr` instead of hardcoding `False` (or document
+why not), and give the `~/.cache/eaip-lib` pickle cache an expiry/version guard. Check: targeted
+tests and byte-diff against the 2026-12-24 export limited to the named fields; full suite green.
 
 ## Working method
 

@@ -367,3 +367,9 @@
 - Tests: 2 invented tests written first (multiline AD 2.17 limits in `tests/test_export_ad2.py`; dated source via `main()` in `tests/test_export_airfields.py`); targeted 94/94 OK; full suite 605/605 OK (326.1 s).
 - Verify: cache-only `--date 2026-12-24` to `/tmp/opencode/l14-out.R5U0Zl` (exit 1 only Woodvale VFR `121`); vs L13 export only `ctrs.json` LONDON LUTON CTR upper_limit, all 116 `airfields.json` sources, and `obstacles-meta.json` `generated_at` changed; no other scalar bare-number limits; structured numeric values in aerial_sites/bird_areas/enr53_hazards all carry `uom` (290, 0 missing). Detail in `~/caa-map/trial-new/l14.txt`.
 - Issues: none new; Woodvale VFR and LAND'S END RMZ remain open; no network, no commit.
+
+## 2026-12-27 (GAP1)
+- Done: evidence-based gap analysis and docs-only update across PLAN.md, docs/OVERVIEW.md, AGENTS.md and this file; gap table and James's questions written to `~/caa-map/trial-new/gap1.txt`. No code, tests, data, cache, network or exports run.
+- PLAN: state updated to 2026-12-27 (HEAD ff7acbe, 605 tests, 37 JSON export files: 23 data/meta + 14 sidecars, 2026-12-24 cache); known issues corrected (ABERDEEN CTA 3 restored, LAND'S END RMZ failure added, danger_skipped 1,193 = 227 AUP/UUP + 966 uas_only, ENR 5.2 AIAA/ATA 14 exported + 79 unexported, ENR 5.3 96 = HIRTA 38/GVS 40/laser 18, 268 of 422 blank frequencies, L1/E3b settled, exclusions verified); added L15 (ENR 5.2 remaining 79 rows) and L16 (export/airfield defects); E3b ticked via L1; L10/L11 reworded; open task order added.
+- Docs: OVERVIEW refreshed (current parsers/scripts/export CLI, 605 offline tests, zero-request AIRAC discovery, get_airfields_icao await fixed, cache facts); AGENTS command section updated with offline export command.
+- Issues: Woodvale VFR `121` and LAND'S END RMZ `(STM NDB)` remain open; no new issues.
