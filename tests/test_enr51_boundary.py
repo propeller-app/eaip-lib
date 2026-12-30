@@ -141,6 +141,16 @@ class TestParseEnr51Boundary(unittest.TestCase):
             self.by_ident['EGR157']['boundary_text'].count(
                 'by the arc of a circle radius'), 5)
 
+    def test_circle_centre_bracketed_navaid_label_is_ignored(self):
+        plain = parse_enr51_boundary(
+            'A circle, 3 NM radius, centred at 500007N 0051354W')
+        labelled = parse_enr51_boundary(
+            'A circle, 3 NM radius, centred at 500007N 0051354W '
+            '(TEST 2 NDB)')
+        self.assertEqual(labelled['circle']['centre'],
+                         plain['circle']['centre'])
+        self.assertEqual(labelled['points'], plain['points'])
+
     def test_strictness(self):
         broken = [
             'A circle, 3 NM radius, centred on 500007N 0051354W',

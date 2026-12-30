@@ -5,12 +5,15 @@ The input is the raw ``boundary_text`` produced by :func:`eaip.enr21.parse_enr21
 (and, later, the equivalent text from AD 2.17). It is one string, with all
 whitespace equivalent, containing vertices separated by ``-``, arcs of the form
 ``<start> thence clockwise|anti-clockwise by the arc of a circle radius R NM
-centred on <centre> to <end>`` and lines of latitude of the form
-``<start> following the line of latitude to <end>``.
+centred on <centre> [(<navaid name>)] to <end>`` and lines of latitude of the
+form ``<start> following the line of latitude to <end>``. A bracketed navaid
+name immediately after an arc or circle centre's coordinates is ignored; the
+centre coordinates always come only from the printed digits.
 
-No coordinates are guessed: any fragment the grammar does not recognise (for
-example "Same extent as ...", "but excluding ...", or a compass-worded arc)
-raises :class:`BoundaryError` with the fragment in the message.
+No coordinates are guessed: any other fragment the grammar does not recognise
+(for example "Same extent as ...", "but excluding ...", a compass-worded arc,
+or unbracketed/extra prose after a centre) raises :class:`BoundaryError` with
+the fragment in the message.
 :func:`parse_boundaries` handles the first two cases for whole records:
 trailing exclusions are recorded, and same-extent references are resolved by
 copying the target record's points.
@@ -31,10 +34,11 @@ _CLOSURE_TOLERANCE_DEGREES = 1e-9
 
 _COORD = r'(\d{2})(\d{2})(\d{2})([NS])\s+(\d{3})(\d{2})(\d{2})([EW])'
 _COORD_RE = re.compile(_COORD)
+_CENTRE_LABEL = r'(?:\s*\([^()]*[^\s()][^()]*\))?'
 _ARC_RE = re.compile(
     r'\s*(?:-\s*)?thence\s+(clockwise|anti-clockwise)\s+by\s+the\s+arc\s+of\s+a\s+circle\s+'
     r'radius\s+(\d+(?:\.\d+)?)\s*NM\s+cent(?:red|ered)\s+on\s+'
-    + _COORD + r'\s+to\s+(?:-\s*)?' + _COORD,
+    + _COORD + _CENTRE_LABEL + r'\s+to\s+(?:-\s*)?' + _COORD,
     re.IGNORECASE)
 _PARALLEL_RE = re.compile(
     r'\s*(?:-\s*)?following\s+the\s+line\s+of\s+latitude\s+to\s+(?:-\s*)?' + _COORD,
@@ -46,7 +50,7 @@ _EXCLUSION_RE = re.compile(r'\s*\bbut\s+excluding\s+the\s+(?P<name>.+?)\.\s*$',
                            re.IGNORECASE)
 _AD2_CIRCLE_RE = re.compile(
     r'^A\s+circle,\s*(?P<radius>\d+(?:\.\d+)?)\s*(?P<unit>NM|M|FT)\s+radius,\s*'
-    r'centred\s+at\s+' + _COORD + r'(?:\s+.*)?$',
+    r'centred\s+at\s+' + _COORD + _CENTRE_LABEL + r'(?:\s+.*)?$',
     re.IGNORECASE)
 
 
@@ -313,9 +317,11 @@ def parse_ad2_boundary(text: str) -> typing.Dict[str, typing.Any]:
     AD 2.17 uses either the same vertex/arc grammar as ENR-2.1 or a circle
     sentence such as ``A circle, 2.5 NM radius, centred at 510853N 0001125W
     on longest notified runway (08R/26L)``. Circle wording reuses
-    :func:`circle_points`; everything else is passed to :func:`parse_boundary`
-    unchanged. Trailing prose after the circle centre is ignored because it
-    describes the runway, not extra geometry.
+    :func:`circle_points`; a bracketed navaid name straight after the centre
+    coordinates is ignored, and the centre comes only from the printed digits.
+    Everything else is passed to :func:`parse_boundary` unchanged. Trailing
+    prose after the circle centre is ignored because it describes the runway,
+    not extra geometry.
 
     :param text: Raw AD 2.17 lateral-limit text.
     :return: ``{'shape': 'polygon'|'circle', 'points': [{lat, lng}],

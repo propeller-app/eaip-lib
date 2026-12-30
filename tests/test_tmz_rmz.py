@@ -257,7 +257,7 @@ class TestAd2TmzRmzExport(unittest.TestCase):
         self.assertIn('boundary failed to parse', failure['reason'])
         self.assertEqual(failure['boundary_text'], prose)
 
-    def test_lands_end_rmz_stm_ndb_arc_centre_failure_is_pinned(self):
+    def test_lands_end_rmz_stm_ndb_arc_centre_parses(self):
         boundary = (
             '501705N 0055014W - 501703N 0053706W - 500950N 0052951W - '
             '495559N 0053109W - 495602N 0055051W - 494924N 0061338W thence '
@@ -268,19 +268,12 @@ class TestAd2TmzRmzExport(unittest.TestCase):
         result = self._export(
             {'EG-AD-2.EGHC.html': '<html></html>'}, [('EGHC', rows)])
         self.assertEqual(len(result['tmz_rmz']), 1)
-        self.assertIsNone(result['tmz_rmz'][0]['boundary'])
-        self.assertEqual(result['tmz_rmz'][0]['boundary_text'], boundary)
+        entry = result['tmz_rmz'][0]
+        self.assertIsNotNone(entry['boundary'])
+        self.assertEqual(entry['boundary'][0], entry['boundary'][-1])
+        self.assertEqual(entry['boundary_text'], boundary)
         self.assertEqual(result['failures'], [])
-        self.assertEqual(result['tmz_rmz_failures'], [{
-            'name': "LAND'S END RMZ",
-            'icao': 'EGHC',
-            'reason': (
-                "boundary failed to parse: unparsed fragment: 'thence "
-                'clockwise by the arc of a circle radius 6 NM centred on '
-                '495451N 0061728W (STM NDB) to 500009N 0062148W - '
-                "500907N '"),
-            'boundary_text': boundary,
-        }])
+        self.assertEqual(result['tmz_rmz_failures'], [])
 
     def test_flying_zone_stays_unexported(self):
         rows = [_zone_row('TEST LOCAL FLYING ZONE')]

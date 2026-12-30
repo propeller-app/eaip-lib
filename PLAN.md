@@ -11,9 +11,9 @@ files from one cache (2026-12-24 export): 23 data/meta files (19 direct renderer
 `obstacles-meta.json`, `matz_raw.json`, `tmz_rmz.json`, `aiaa_ata.json`) plus 14 failure/skipped
 sidecars. `caa-map` converts `matz_raw.json` to `matz.json` and carries `fir_uir.json` data-only,
 giving 20 data files in `data/full`; `tmz_rmz.json` and `aiaa_ata.json` are not yet copied there
-(caa-map C43). `tests/` runs offline: 633 tests (full suite 633/633 OK 2026-12-30; L17 chart
+(caa-map C43). `tests/` runs offline: 651 tests (full suite 651/651 OK 2026-12-30; L17 chart
 tests included). L1, L3, L4, L5,
-L7, L13 and L14 are done and committed; `.cache/eaip-lib/2026-12-24` exists (fetched 2026-12-25),
+L7, L10, L13 and L14 are done and committed; `.cache/eaip-lib/2026-12-24` exists (fetched 2026-12-25),
 VFR 2026-10-29, VRP 2026-09-03, obstacles 2026-11-26 caches exist.
 
 Commands:
@@ -22,14 +22,11 @@ Commands:
 - Export a cached AIRAC date: `PYTHONPATH=. uv run python scripts/export_all.py --date 2026-11-26 --out-dir out-live`.
 - Fetch (live, only when told): `PYTHONPATH=. uv run python scripts/fetch_eaip.py --date <date> --pages enr|ad2|all`.
 
-## Known issues (verified or last observed 2026-12-27)
+## Known issues (verified or last observed 2026-12-30)
 
 - **Woodvale VFR row fails**: the NAV row prints FREQ `121`, but ENR-5.5/2.2 print Woodvale Radio
   channel 121.005 and there is no cached AD 2 EGOW page. Left failing rather than guessed. The
   2026-12-24 export exits 1 on this row (1 VFR failure); no VFR failure sidecar is written. Open (L10).
-- **LAND'S END RMZ boundary fails**: AD 2.17 arc centre contains `(STM NDB)`, so
-  `parse_ad2_boundary` rejects it; the record is exported with `boundary: null` + `boundary_text`
-  and reported in `tmz_rmz_failures.json` (1 record, EGHC). Open (L10).
 - **ABERDEEN CTA 3 is restored on 2026-12-24**: the newer ENR-2.1 page parses, `enr_failures.json`
   is empty and `ctas.json` has 383 entries (was 382 on 2026-11-26). The 2026-11-26 incomplete arc
   (`radiuscentred onto`) is historical.
@@ -134,8 +131,8 @@ was committed on its own (see `git log` and `docs/PROGRESS.md` for evidence and 
 
 ## Work to be done
 
-**Open task order (value and dependency):** L16 (small export/airfield defect clean-up), L10 (Woodvale
-+ LAND'S END RMZ failure policy/pin), L11 (cross-repo hand-off recipe + export docstring), L15 (ENR 5.2
+**Open task order (value and dependency):** L16 (small export/airfield defect clean-up), L11 (cross-repo
+hand-off recipe + export docstring), L15 (ENR 5.2
 other 79 rows visibility — decision), L9 (hospital/VFR HELI dedup key — unblocks caa-map C34), L8
 (ENR 5.3 categories/HIRTA threshold — decision), L6 (FMC geometry/squawk — unblocks caa-map C30), L2
 (compass arcs/legacy lateral classes), L12 (publication/licence, with caa-map C40). Tasks E1–E15 are
@@ -209,7 +206,7 @@ ENR 5.5 exports 60 `hospital` aerial sites; `vfr_sites.json` already has 98 HELI
 explicit link or de-duplication key (name + coordinates) so the renderer does not draw two symbols
 at one site. Check: match report on the cached page, no records dropped from either file.
 
-### L10 [ ] Resolve the two failing records or document them permanently
+### L10 [x] Resolve the two failing records or document them permanently
 Files: `eaip/vfr.py`/`eaip/export.py`/`eaip/airspace/boundary.py` only if a real fix is found;
 otherwise docs/tests.
 Woodvale VFR row 546 `frequency '121'` and LAND'S END RMZ (EGHC) arc centre `(STM NDB)` in AD 2.17
@@ -217,6 +214,10 @@ are the current export failures. (ABERDEEN CTA 3 parses on 2026-12-24.) Do not g
 centre or frequency. Either fix from a newer page or add a permanent `docs/PROGRESS.md` note and a
 test pinning each failure reason; `tmz_rmz_failures.json` stays 1 and the VFR failure is reported on
 stderr/log. Check: export exit 1 is either gone or explained by name.
+Done (L10/L10b): Woodvale documented and pinned with its exact failure reason; LAND'S END RMZ now
+parses by accepting a bracketed navaid name straight after an arc or circle centre's coordinates
+(centre from printed digits only, other unknown text still fails); `tmz_rmz_failures.json` is now 0
+and the EGHC record has a closed 67-point boundary.
 
 ### L11 [ ] Cross-repo data hand-off
 Files: `scripts/export_all.py` docstring, `docs/OVERVIEW.md`, `docs/PROGRESS.md` only if asked.

@@ -1,6 +1,6 @@
 # eaip-lib Overview
 
-Updated 2026-12-27 (GAP1).
+Updated 2026-12-30 (L10b).
 
 ## 1. Purpose and entry points
 
@@ -19,7 +19,7 @@ parsing via BeautifulSoup, geo conversion via `geopy`.
 - Python 3.14 via `uv run <cmd>`; deps in `requirements.txt` (unpinned).
 
 Commands:
-- Tests: `uv run python -m unittest discover -s tests` (633 tests offline).
+- Tests: `uv run python -m unittest discover -s tests` (651 tests offline).
 - Export fixtures: `PYTHONPATH=. uv run python scripts/export_all.py`.
 - Export cached AIRAC: `PYTHONPATH=. uv run python scripts/export_all.py --date 2026-12-24 --out-dir <dir>`.
 - Fetch (live, only when told): `PYTHONPATH=. uv run python scripts/fetch_eaip.py --date <date> --pages enr|ad2|all`.
@@ -51,7 +51,7 @@ Commands:
 | `eaip/airspace/vertical/{altitude,level}.py` | `Altitude` (FT ALT/AGL), `Level` (SFC / FLxxx) |
 | `scripts/fetch_eaip.py` | CLI to fetch eAIP pages into the cache |
 | `scripts/export_all.py` | Offline export CLI: writes 37 JSON files from one cache/directory (23 data/meta + 14 failure/skipped sidecars), plus optional `asr.json` when the ENR 6-18 PDF is cached |
-| `tests/` | 633 offline unittest tests (`test_*.py`), fixtures in `tests/fixtures/` |
+| `tests/` | 651 offline unittest tests (`test_*.py`), fixtures in `tests/fixtures/` |
 
 ## 3. Public API
 
@@ -68,8 +68,8 @@ Commands:
 
 - **AD 2** (116 aerodromes): airfields.json (name, ICAO, location, elevation, runways, frequencies,
   services, charts, light_beacon, source date); AD 2.19 `aerodrome_navaids.json` (59 NDB + 49 DME;
-  other 282 coordinate rows unexported); `atzs.json`, `ctrs.json`, `tmz_rmz.json` (7 records, 1
-  failure LAND'S END RMZ); `fmcs.json` (30; 28 with parsed `boundary`, 2 reported in `fmc_failures.json` for unclosed/point-radius prose); `lars.json` (27); `military_atzs.json` (36; 2 null
+  other 282 coordinate rows unexported); `atzs.json`, `ctrs.json`, `tmz_rmz.json` (7 records, 0
+  failures; LAND'S END RMZ arc centre `(STM NDB)` now parses); `fmcs.json` (30; 28 with parsed `boundary`, 2 reported in `fmc_failures.json` for unclosed/point-radius prose); `lars.json` (27); `military_atzs.json` (36; 2 null
   centres); `matz_raw.json` (27, Warton null core).
 - **ENR**: `ctas.json` (383), `tma.json` (39), `fir_uir.json` (4), `danger.json` (268, each with
   strict `activated_by_notam` from printed ENR-5.1 activation text; 1,193 skipped:
@@ -86,8 +86,9 @@ Commands:
   `obstacles-meta.json`.
 - **Sidecars**: 14 failure/skipped files (`enr_failures`, `skipped_airspaces`, `danger_skipped`,
   `vors_skipped`, failure files for AD 2, aerial/bird/enr53/aiaa_ata/fmc/lars/matz/military/tmz_rmz).
-  On 2026-12-24: failures are 0 except `tmz_rmz_failures.json` (1) and the VFR failure printed to
-  stderr; `danger_skipped` 1,193, `skipped_airspaces` 11, `vors_skipped` 33.
+  On 2026-12-24: failures are 0 except `fmc_failures.json` (2) and the VFR failure printed to
+  stderr; `tmz_rmz_failures.json` is 0, `danger_skipped` 1,193, `skipped_airspaces` 11,
+  `vors_skipped` 33.
 - Coordinates are WGS84 decimal degrees; units are metres, nautical miles, feet and MHz/string units
   as documented in the records (`uom` on structured numeric values). The `ppr` flag remains hardcoded
   `False`; DME elevations and remark `<br/>` joins are open defects (L16).
@@ -105,13 +106,14 @@ Commands:
 
 ## 6. Known defects / limits
 
-- Permanent failures (L10): Woodvale VFR row 546 prints NAV FREQ `121`, neither an unambiguous MHz
+- Permanent failure (L10): Woodvale VFR row 546 prints NAV FREQ `121`, neither an unambiguous MHz
   nor NAV kHz value, so its frequency stays null and stderr reports `frequency '121' is not an
   unambiguous MHz or NAV kHz value`; cached ENR-5.5/2.2 print 121.005 and no EGOW AD 2 page is
-  cached. LAND'S END RMZ (EGHC) AD 2.17 arc centre prints `495451N 0061728W (STM NDB)`, so
-  `boundary` stays null, `boundary_text` is kept and `tmz_rmz_failures.json` stays 1 with
-  `unparsed fragment: 'thence clockwise ... (STM NDB) ...'`. Export exits 1 on both; no radius,
-  centre or frequency is guessed. ABERDEEN CTA 3 parses on 2026-12-24.
+  cached. No frequency is guessed. LAND'S END RMZ (EGHC) AD 2.17 arc centre
+  `495451N 0061728W (STM NDB)` now parses (L10b): a bracketed navaid name straight after an arc or
+  circle centre's coordinates is ignored, while the centre still comes only from the printed
+  digits and other unknown text fails; `tmz_rmz_failures.json` is empty and the record has a closed
+  67-point boundary. ABERDEEN CTA 3 parses on 2026-12-24.
 - E5c/L2: compass-worded arcs raise `BoundaryError`; `airfield.py` still uses legacy lateral classes;
   `Line.end` reads `airspace.lateral_lines[self.index + 1]`, but `index` is the regex-type ordinal
   (Line=0/Arc=1/Parallel=2), not the segment position.
@@ -125,6 +127,6 @@ Commands:
 ## 7. Tests
 
 - Offline unittest files `tests/test_*.py` with fixtures in `tests/fixtures/` plus invented-data
-  tests; 633 tests total (full suite 633/633 OK on 2026-12-30). Run with
+  tests; 651 tests total (full suite 651/651 OK on 2026-12-30). Run with
   `uv run python -m unittest discover -s tests`. No pytest config; the root `Makefile` is
   Sphinx-only (`make -C docs html` only when told).

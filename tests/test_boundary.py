@@ -6,7 +6,8 @@ from unittest import mock
 
 from eaip.airspace.boundary import (BoundaryError, _ARC_RE, _COORD_RE,
                                     _coordinate, _distance_nm, circle_points,
-                                    parse_boundaries, parse_boundary)
+                                    parse_ad2_boundary, parse_boundaries,
+                                    parse_boundary)
 from eaip.enr21 import parse_enr21
 
 
@@ -244,6 +245,44 @@ class TestBoundary(unittest.TestCase):
         self.assertEqual(points[0], _coord('510000N 0000000W'))
         self.assertEqual(points[-2], _coord('511000N 0000000W'))
         self.assertEqual(points[0], points[-1])
+
+    def test_arc_centre_bracketed_navaid_label_is_ignored(self):
+        centre = _coord('510000N 0010000W')
+        for direction, end_bearing in (('clockwise', 90), ('anti-clockwise', 270)):
+            with self.subTest(direction=direction):
+                text, _, _ = _arc_text(centre, 10, end_bearing, direction, 5)
+                labelled = text.replace(
+                    'centred on 510000N 0010000W',
+                    'centred on 510000N 0010000W (TEST 2 NDB)')
+                self.assertNotEqual(labelled, text)
+                self.assertEqual(parse_boundary(labelled),
+                                 parse_boundary(text))
+
+    def test_arc_centre_unknown_text_still_raises(self):
+        centre = _coord('510000N 0010000W')
+        text, _, _ = _arc_text(centre, 10, 90, 'clockwise', 5)
+        for replacement in (
+                'centred on 510000N 0010000W TEST NDB',
+                'centred on 510000N 0010000W (TEST NDB) extra',
+                'centred on 510000N 0010000W (TEST NDB',
+                'centred on 510000N 0010000W ()'):
+            with self.subTest(replacement=replacement):
+                broken = text.replace('centred on 510000N 0010000W',
+                                      replacement)
+                with self.assertRaises(BoundaryError):
+                    parse_boundary(broken)
+
+    def test_circle_centre_bracketed_navaid_label_keeps_printed_digits(self):
+        plain = parse_ad2_boundary(
+            'A circle, 2 NM radius, centred at 520000N 0010000W')
+        labelled = parse_ad2_boundary(
+            'A circle, 2 NM radius, centred at 520000N 0010000W '
+            '(TEST 2 NDB)')
+        self.assertEqual(labelled['circle']['centre'],
+                         plain['circle']['centre'])
+        self.assertEqual(labelled['circle']['centre'],
+                         {'lat': 52.0, 'lng': -1.0})
+        self.assertEqual(labelled['points'], plain['points'])
 
     def test_unknown_direction_word_raises(self):
         text = ('510000N 0000000W thence south by the arc of a circle radius 5 NM '

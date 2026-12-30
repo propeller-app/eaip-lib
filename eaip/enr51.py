@@ -16,7 +16,7 @@ _VOLUME_PREFIX = 'TAIRSPACE_VOLUME;'
 _EXCLUSION_RE = re.compile(r'\s+Excluding\s+(.+?)\.?\s*$')
 _CIRCLE_RE = re.compile(
     r'^A circle, (?P<radius>\d+(?:\.\d+)?) (?P<unit>NM|M|FT) radius, '
-    r'centred at ' + _COORD + r'$')
+    r'centred at ' + _COORD + r'(?:\s*\([^()]*[^\s()][^()]*\))?$')
 _COASTLINE_RE = re.compile(
     r'(?<=\d[EW]) - (then along [^0-9]*? to) (?=\d{6}[NS])')
 
@@ -225,8 +225,9 @@ def _circle_boundary(text: str,
                      exclusions: typing.List[str]) -> typing.Dict[str, typing.Any]:
     """
     Parse a strict ``A circle, <radius> <unit> radius, centred at <centre>``
-    text into a closed ring. Any other wording, unit or trailing text raises
-    :class:`BoundaryError`.
+    text into a closed ring. A bracketed navaid name straight after the centre
+    coordinates is ignored; the coordinates come only from the printed digits.
+    Any other wording, unit or trailing text raises :class:`BoundaryError`.
     """
     match = _CIRCLE_RE.match(text)
     if match is None:
