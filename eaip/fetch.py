@@ -6,9 +6,10 @@ an injectable ``opener`` and ``sleep`` so tests never touch the network.
 
 Pages are named by strings: ``menu``, ``ENR-1.6``, ``ENR-2.1``,
 ``ENR-2.2``, ``ENR-3.1``, ``ENR-3.2``, ``ENR-4.1``, ``ENR-4.4``,
-``ENR-5.1``, ``ENR-5.2``, ``ENR-5.3``, ``ENR-5.5``, ``ENR-5.6`` and
-``AD-2.<ICAO>``. Cache filenames match the saved fixtures, for example
-``EG-AD-2.EGKR.html`` and ``EG-ENR-2.1.html``.
+``ENR-5.1``, ``ENR-5.2``, ``ENR-5.3``, ``ENR-5.5``, ``ENR-5.6``,
+``ENR-6`` (the chart index), ``ENR-6-18`` (the chart PDF linked from it)
+and ``AD-2.<ICAO>``. Cache filenames match the saved fixtures, for example
+``EG-AD-2.EGKR.html``, ``EG-ENR-2.1.html`` and ``EG-ENR-6-18.pdf``.
 """
 
 import datetime
@@ -62,6 +63,12 @@ ENR55_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/e
 ENR56_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-ENR-5.6-en-GB.html'
 """URL format for the ENR-5.6 other activities page; ``{0}`` is the date."""
 
+ENR6_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/html/eAIP/EG-ENR-6-en-GB.html'
+"""URL format for the ENR 6 chart index; ``{0}`` is the date."""
+
+ENR618_PAGE = 'ENR-6-18'
+"""ENR 6-18 chart PDF page name."""
+
 USER_AGENT = 'eaip-lib/0.0.1 (+https://github.com/propeller-app/eaip-lib)'
 """Identifying User-Agent sent with live requests."""
 
@@ -74,7 +81,10 @@ MAX_CONSECUTIVE_FAILURES = 5
 ENR_PAGES = ('ENR-1.6', 'ENR-2.1', 'ENR-2.2', 'ENR-3.1', 'ENR-3.2',
              'ENR-4.1', 'ENR-4.4', 'ENR-5.1', 'ENR-5.2', 'ENR-5.3',
              'ENR-5.5', 'ENR-5.6')
-"""ENR pages fetched by name; filenames are ``EG-<page>.html``."""
+"""ENR HTML pages fetched by name; filenames are ``EG-<page>.html``."""
+
+CHART_PAGES = ('ENR-6', ENR618_PAGE)
+"""ENR 6 index and the dynamically linked ENR 6-18 chart PDF."""
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -137,6 +147,10 @@ def page_filename(page: str) -> str:
     """
     if page == 'menu':
         return 'EG-menu-en-GB.html'
+    if page == 'ENR-6':
+        return 'EG-ENR-6.html'
+    if page == ENR618_PAGE:
+        return 'EG-ENR-6-18.pdf'
     if page in ENR_PAGES:
         return f'EG-{page}.html'
     if page.startswith('AD-2.'):
@@ -182,6 +196,10 @@ def page_url(
         return ENR55_URL.format(date_text)
     if page == 'ENR-5.6':
         return ENR56_URL.format(date_text)
+    if page == 'ENR-6':
+        return ENR6_URL.format(date_text)
+    if page == ENR618_PAGE:
+        return ENR6_URL.format(date_text)
     if page.startswith('AD-2.'):
         return EAIP_AIRFIELD_URL.format(date_text, _icao_from_page(page))
     raise ValueError(f'Unknown page name {page!r}')
@@ -266,6 +284,10 @@ def looks_like_page(page: str, content: bytes) -> bool:
     content = bytes(content)
     if page == 'menu':
         return bool(parse_menu_icaos(content))
+    if page == ENR618_PAGE:
+        return content.startswith(b'%PDF-')
+    if page == 'ENR-6':
+        return b'id="ENR-6"' in content
     if page in ENR_PAGES:
         return f'id="{page}"'.encode('ascii') in content
     if page.startswith('AD-2.'):
@@ -370,6 +392,17 @@ def _now() -> str:
         datetime.timezone.utc).isoformat(timespec='seconds')
 
 
+def resolve_chart_url(root, date, page):
+    """Resolve a chart page URL from the cached ENR 6 index."""
+    if page != ENR618_PAGE:
+        return page_url(page, date)
+    index = read_cached_page(root, date, 'ENR-6')
+    if index is None:
+        raise ValueError('ENR-6 index is not cached or invalid')
+    from eaip.enr618 import parse_enr6_chart_url
+    return parse_enr6_chart_url(index, page_url('ENR-6', date))
+
+
 def fetch_pages(
         pages: typing.Iterable[str],
         eaip_date: typing.Union[str, datetime.date, datetime.datetime, None] = None,
@@ -428,6 +461,8 @@ def fetch_pages(
         raise ValueError('limit must not be negative')
 
     page_list = list(pages)
+    if ENR618_PAGE in page_list and 'ENR-6' not in page_list:
+        page_list.insert(0, 'ENR-6')
     # Validate every page name before making any request.
     for page in page_list:
         page_filename(page)
@@ -449,6 +484,18 @@ def fetch_pages(
         if not force:
             content = read_cached_page(root, date, page)
             if content is not None:
+                if page == ENR618_PAGE:
+                    try:
+                        url = resolve_chart_url(root, date, page)
+                    except ValueError:
+                        saved = _read_json(manifest_path)
+                        saved_pages = saved.get('pages')
+                        saved_page = (saved_pages.get(page)
+                                      if isinstance(saved_pages, dict)
+                                      else None)
+                        if (isinstance(saved_page, dict)
+                                and saved_page.get('url')):
+                            url = saved_page['url']
                 cached.append({
                     'page': page,
                     'url': url,
@@ -460,6 +507,21 @@ def fetch_pages(
         if limit is not None and live_requests >= limit:
             not_attempted.append(page)
             continue
+
+        if page == ENR618_PAGE:
+            try:
+                url = resolve_chart_url(root, date, page)
+            except ValueError as exc:
+                failure = {'page': page, 'url': url, 'status': None,
+                           'error': str(exc)}
+                failed.append(failure)
+                consecutive_failures += 1
+                if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+                    aborted = True
+                    abort_reason = 'consecutive_failures'
+                    not_attempted.extend(page_list[index + 1:])
+                    break
+                continue
 
         if live_requests:
             sleep(delay)

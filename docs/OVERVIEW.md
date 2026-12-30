@@ -19,7 +19,7 @@ parsing via BeautifulSoup, geo conversion via `geopy`.
 - Python 3.14 via `uv run <cmd>`; deps in `requirements.txt` (unpinned).
 
 Commands:
-- Tests: `uv run python -m unittest discover -s tests` (605 tests offline).
+- Tests: `uv run python -m unittest discover -s tests` (633 tests offline).
 - Export fixtures: `PYTHONPATH=. uv run python scripts/export_all.py`.
 - Export cached AIRAC: `PYTHONPATH=. uv run python scripts/export_all.py --date 2026-12-24 --out-dir <dir>`.
 - Fetch (live, only when told): `PYTHONPATH=. uv run python scripts/fetch_eaip.py --date <date> --pages enr|ad2|all`.
@@ -42,6 +42,7 @@ Commands:
 | `eaip/enr53.py` | ENR-5.3 hazard records (HIRTA, GVS, laser exported; other categories parsed) |
 | `eaip/enr55.py` | ENR-5.5 aerial activity sites |
 | `eaip/enr56.py` | ENR-5.6 bird sanctuaries |
+| `eaip/enr618.py` | ENR 6-18 altimeter setting region chart: vector extraction, conic fit, topology and `asr.json` |
 | `eaip/vfr.py` | NATS VFR/VRP/obstacle dataset cache and CSV/XLS parsers |
 | `eaip/airspace/airspace.py` | `Airspace`: designation, lateral geometry, vertical limits, class, callsign, transition alt, hours, remarks |
 | `eaip/airspace/boundary.py` | Boundary parser (`parse_ad2_boundary`) used by exports |
@@ -49,8 +50,8 @@ Commands:
 | `eaip/airspace/lateral/{line,arc,circle,parallel}.py` | Legacy lateral classes still used by `eaip/airfield.py` (E5c/L2 open) |
 | `eaip/airspace/vertical/{altitude,level}.py` | `Altitude` (FT ALT/AGL), `Level` (SFC / FLxxx) |
 | `scripts/fetch_eaip.py` | CLI to fetch eAIP pages into the cache |
-| `scripts/export_all.py` | Offline export CLI: writes 37 JSON files from one cache/directory (23 data/meta + 14 failure/skipped sidecars) |
-| `tests/` | 605 offline unittest tests (`test_*.py`), fixtures in `tests/fixtures/` |
+| `scripts/export_all.py` | Offline export CLI: writes 37 JSON files from one cache/directory (23 data/meta + 14 failure/skipped sidecars), plus optional `asr.json` when the ENR 6-18 PDF is cached |
+| `tests/` | 633 offline unittest tests (`test_*.py`), fixtures in `tests/fixtures/` |
 
 ## 3. Public API
 
@@ -73,6 +74,12 @@ Commands:
 - **ENR**: `ctas.json` (383), `tma.json` (39), `fir_uir.json` (4), `danger.json` (268; 1,193 skipped:
   227 AUP/UUP + 966 uas_only), `navaids.json` (33), `aerial_sites.json` (380), `bird_areas.json` (19),
   `enr53_hazards.json` (96: HIRTA 38, GVS 40, laser 18), `aiaa_ata.json` (14: 9 AIAA + 5 ATA).
+- **ENR 6-18 chart** (optional when `EG-ENR-6-18.pdf` is cached): `asr.json` with the 20 ENR 1.7
+  ASR regions (all closed valid polygons, no `SCOTTISH`, no gaps), shared boundary segments (source
+  `dotted`/`fir`/`connector`, adjacent regions), top-level `connectors` (source `connector`, length
+  NM, adjacent regions, `over_3_nm`/`flag`) and `fir_edges` (FIR outer edges replacing straight
+  connectors), chart `AERO INFO DATE`, conic-fit diagnostics with >3 NM outliers classified as
+  FIR/CTA annotations, and coordinate-pairing audit in lat/lon.
 - **External datasets**: `vfr_sites.json` (671, dataset 2026-10-29; 1 failure Woodvale row 546),
   `vrps.json` (404, dataset 2026-09-03), `obstacles.json` (10,789, dataset 2026-11-26) +
   `obstacles-meta.json`.
@@ -112,6 +119,6 @@ Commands:
 ## 7. Tests
 
 - Offline unittest files `tests/test_*.py` with fixtures in `tests/fixtures/` plus invented-data
-  tests; 605 tests total (full suite 605/605 OK on 2026-12-27). Run with
+  tests; 633 tests total (full suite 633/633 OK on 2026-12-30). Run with
   `uv run python -m unittest discover -s tests`. No pytest config; the root `Makefile` is
   Sphinx-only (`make -C docs html` only when told).

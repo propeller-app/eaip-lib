@@ -17,10 +17,11 @@ With neither ``--date`` nor ``--pages-dir`` the page directory is
 When either option is given, every page must come from that directory; a
 missing required ENR page is an error and nothing is written. The ENR-1.6,
 ENR-2.2, ENR-5.2, ENR-5.3, ENR-5.5 and ENR-5.6 pages are optional: when one
-is absent the other exports still run and its JSON is not written. When one
-cannot be parsed, its JSON is not written, the reason is reported and the
-exit code is 1, but the other exports still run; stale files for that page
-are removed in both cases.
+is absent the other exports still run and its JSON is not written. The ENR
+6-18 chart PDF (``EG-ENR-6-18.pdf``) is optional as well; when present it
+writes ``asr.json``. When any of these optional inputs cannot be parsed, its
+JSON is not written, the reason is reported and the exit code is 1, but the
+other exports still run; stale files for that page are removed in both cases.
 """
 import argparse
 import datetime
@@ -29,7 +30,7 @@ import pathlib
 import re
 import sys
 
-from eaip import fetch, vfr
+from eaip import enr618, fetch, vfr
 from eaip.export import (AERIAL_SITES_FAILURES_FILE, AERIAL_SITES_FILE,
                          AERODROME_NAVAIDS_FILE,
                          AERODROME_NAVAIDS_SKIPPED_FILE,
@@ -536,7 +537,23 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     if military_atzs is None:
         _discard_military_atzs_files(out_dir)
 
+    asr_pdf = pathlib.Path(pages_dir) / 'EG-ENR-6-18.pdf'
+    asr = None
+    asr_error = None
+    if asr_pdf.is_file():
+        try:
+            asr = enr618.write_asr_file(
+                asr_pdf, out_dir,
+                source=(f'ENR 6-18 {date}' if date else 'ENR 6-18'))
+        except (OSError, ValueError) as error:
+            asr_error = str(error)
+    if asr is None:
+        (pathlib.Path(out_dir) / 'asr.json').unlink(missing_ok=True)
+
     result = {
+        'asr': asr,
+        'asr_error': asr_error,
+        'asr_page': str(asr_pdf),
         'airspaces': airspaces,
         'airfields': airfields,
         'danger_vors': danger_vors,
@@ -621,6 +638,14 @@ def main(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     }
     for filename in OUTPUT_FILES:
         print(f'{filename}: {counts[filename]} entries')
+    if result['asr'] is None:
+        if result['asr_error'] is not None:
+            print(f'asr.json: not written ({result["asr_error"]})')
+        else:
+            print(f'asr.json: not written '
+                  f'(ENR-6-18 PDF missing: {result["asr_page"]})')
+    else:
+        print(f'asr.json: {len(result["asr"]["regions"])} regions')
 
     navaids_skipped = result['navaids']['skipped']
     if navaids_skipped:
@@ -870,6 +895,7 @@ def cli(argv=None):
         or result.get('bird_area_failures')
         or result.get('aiaa_ata_error')
         or result.get('aiaa_ata_failures')
+        or result.get('asr_error')
         or result.get('vfr_error')
         or result.get('vrp_error')
         or result.get('obstacles_error')

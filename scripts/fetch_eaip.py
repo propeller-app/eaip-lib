@@ -156,7 +156,7 @@ def _menu_plan(args, date, root):
         print('menu: not needed')
 
     if args.wanted_enr:
-        pages.extend(fetch.ENR_PAGES)
+        pages.extend(fetch.ENR_PAGES + fetch.CHART_PAGES)
     if args.wanted_ad2 and icaos is not None:
         pages.extend(f'AD-2.{code}' for code in sorted(set(icaos)))
     return pages, icaos
@@ -192,7 +192,7 @@ def _run_live(args, date, root):
             if menu_result['failed'] or not menu_result['cached']:
                 # A failed menu, or a limit that skipped it, stops the run.
                 menu_result['not_attempted'].extend(
-                    fetch.ENR_PAGES if args.wanted_enr else ())
+                    fetch.ENR_PAGES + fetch.CHART_PAGES if args.wanted_enr else ())
                 _print_summary(menu_result)
                 return 2
         elif not args.icaos:
@@ -202,7 +202,7 @@ def _run_live(args, date, root):
 
     pages = []
     if args.wanted_enr:
-        pages.extend(fetch.ENR_PAGES)
+        pages.extend(fetch.ENR_PAGES + fetch.CHART_PAGES)
     if args.wanted_ad2:
         pages.extend(f'AD-2.{code}' for code in sorted(set(icaos)))
 

@@ -11,7 +11,8 @@ files from one cache (2026-12-24 export): 23 data/meta files (19 direct renderer
 `obstacles-meta.json`, `matz_raw.json`, `tmz_rmz.json`, `aiaa_ata.json`) plus 14 failure/skipped
 sidecars. `caa-map` converts `matz_raw.json` to `matz.json` and carries `fir_uir.json` data-only,
 giving 20 data files in `data/full`; `tmz_rmz.json` and `aiaa_ata.json` are not yet copied there
-(caa-map C43). `tests/` runs offline: 605 tests (full suite 605/605 OK 2026-12-27). L1, L3, L4, L5,
+(caa-map C43). `tests/` runs offline: 633 tests (full suite 633/633 OK 2026-12-30; L17 chart
+tests included). L1, L3, L4, L5,
 L7, L13 and L14 are done and committed; `.cache/eaip-lib/2026-12-24` exists (fetched 2026-12-25),
 VFR 2026-10-29, VRP 2026-09-03, obstacles 2026-11-26 caches exist.
 
@@ -275,3 +276,23 @@ tests and byte-diff against the 2026-12-24 export limited to the named fields; f
 - Human: review `git diff`, run the acceptance check, commit. Paste anything odd to Claude before retrying.
 - Fail twice = stop and ask. Don't weaken tests to make something pass.
 - End each session by appending 3-5 lines to `docs/PROGRESS.md`.
+
+### L17 [x] ENR 6-18 altimeter setting regions — done 2026-12-29, corrected L17b 2026-12-30
+Files: `eaip/enr618.py`, `eaip/fetch.py`, `scripts/fetch_eaip.py`, `scripts/export_all.py`,
+`requirements.txt`, `tests/test_enr618.py`, `tests/test_fetch_cli.py`, `PLAN.md`, `docs/OVERVIEW.md`,
+`docs/PROGRESS.md`.
+Fetch the ENR 6-18 PDF through the dynamic ENR 6 chart-index link, extract vector dotted/FIR
+paths and printed coordinate pairs, fit a conic projection automatically, close ASR gaps
+along dotted/FIR linework, and export `asr.json` with the 20 ENR 1.7 regions (ASR codes 01-21,
+no code 06), shared boundary segments with side regions/source, connector and FIR-edge metadata,
+label points, chart date, fit diagnostics/classified outliers and coordinate-pairing audit.
+Done: ENR-6 / ENR-6-18 fetch and cache support; PDF extractor with 22 dotted and 69 FIR paths;
+robust Lambert fit (cone 0.85294, median 0.321 NM, worst 7.109 NM); 20 closed valid ASR polygons
+and no gaps (no `SCOTTISH` ASR: the small `Scottish TMA` word is ignored and missing bold names fail
+loudly); BELFAST closed along FIR C675 outer edge (2.211 NM) plus 0.377 NM snap instead of the old
+straight connector; 223 shared segments (212 `dotted`, 11 `connector`, 0 `fir`) plus top-level 18
+connectors (each source `connector`, length NM, adjacent regions, >3 NM flag) and 1 FIR edge;
+only PORTLAND-CHATHAM connector #5 exceeds 3 NM (3.292 NM, flagged); all six >3 NM outliers are
+FIR/CTA annotations and no coordinate label has multiple longitude candidates. Tests first in
+`tests/test_enr618.py` (28 tests; chart fetch cases in `tests/test_fetch_cli.py`); full suite
+633 tests OK in 345.610 s; details in `~/caa-map/trial-new/l17b.txt` and `docs/PROGRESS.md`.

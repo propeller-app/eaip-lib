@@ -5,3 +5,6 @@ Sphinx
 beautifulsoup4
 sphinx-rtd-theme
 xlrd
+pdfplumber
+pillow
+shapely

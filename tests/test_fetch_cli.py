@@ -83,7 +83,21 @@ def menu_html(codes=('EGKK', 'EGKR')):
 
 
 def page_html(page):
+    if page == 'ENR-6':
+        return (b'<html><div id="ENR-6">'
+                b'<a href="../../graphics/42.pdf">ENR 6-18</a>'
+                b'</div></html>')
+    if page == 'ENR-6-18':
+        return b'%PDF-1.7\nchart'
     return f'<html><div id="{page}">{page}</div></html>'.encode('utf-8')
+
+
+ENR_ALL = fetch.ENR_PAGES + fetch.CHART_PAGES
+CHART_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/2026-11-26-AIRAC/graphics/42.pdf'
+
+
+def enr_url(page):
+    return CHART_URL if page == 'ENR-6-18' else fetch.page_url(page, AIRAC_DATE)
 
 
 def write_cache(root, page, body):
@@ -134,16 +148,16 @@ class TestFetchCli(unittest.TestCase):
         self.assertIn('not attempted: 0', out)
 
     def test_pages_enr_never_requests_the_menu(self):
-        responses = [(200, page_html(page)) for page in fetch.ENR_PAGES]
+        responses = [(200, page_html(page)) for page in ENR_ALL]
         with TemporaryCache() as root:
             code, opener, sleeper, out, _ = run_cli(
                 ['--date', DATE_TEXT, '--pages', 'enr'], responses, root)
         self.assertEqual([url for url, _ in opener.calls],
-                         [fetch.page_url(page, AIRAC_DATE)
-                          for page in fetch.ENR_PAGES])
+                         [enr_url(page)
+                          for page in ENR_ALL])
         self.assertNotIn(fetch.page_url('menu', AIRAC_DATE),
                          [url for url, _ in opener.calls])
-        self.assertEqual(sleeper.calls, [2.0] * (len(fetch.ENR_PAGES) - 1))
+        self.assertEqual(sleeper.calls, [2.0] * (len(ENR_ALL) - 1))
         self.assertEqual(code, 0)
         self.assertIn('ENR-1.6: fetched', out)
         self.assertIn('ENR-2.1: fetched', out)
@@ -153,7 +167,7 @@ class TestFetchCli(unittest.TestCase):
             self.assertIn(f'{page}: fetched', out)
 
     def test_menu_is_fetched_first_then_enr_then_sorted_ad2(self):
-        pages = list(fetch.ENR_PAGES) + ['AD-2.EGKK', 'AD-2.EGKR']
+        pages = list(ENR_ALL) + ['AD-2.EGKK', 'AD-2.EGKR']
         responses = ([(200, menu_html())]
                      + [(200, page_html(page)) for page in pages])
         with TemporaryCache() as root:
@@ -161,16 +175,16 @@ class TestFetchCli(unittest.TestCase):
                 ['--date', DATE_TEXT], responses, root)
         expected = ['menu'] + pages
         self.assertEqual([url for url, _ in opener.calls],
-                         [fetch.page_url(page, AIRAC_DATE)
+                         [enr_url(page)
                           for page in expected])
         # One wait after the menu, then one between the later requests.
-        self.assertEqual(sleeper.calls, [2.0] * (len(fetch.ENR_PAGES) + 2))
+        self.assertEqual(sleeper.calls, [2.0] * (len(ENR_ALL) + 2))
         self.assertEqual(code, 0)
         self.assertIn('menu: fetched', out)
-        self.assertIn(f'fetched: {len(fetch.ENR_PAGES) + 3}', out)
+        self.assertIn(f'fetched: {len(ENR_ALL) + 3}', out)
 
     def test_cached_menu_is_parsed_and_not_requested(self):
-        pages = list(fetch.ENR_PAGES) + ['AD-2.EGKK', 'AD-2.EGKR']
+        pages = list(ENR_ALL) + ['AD-2.EGKK', 'AD-2.EGKR']
         responses = [(200, page_html(page)) for page in pages]
         with TemporaryCache() as root:
             write_cache(root, 'menu', menu_html())
@@ -178,9 +192,9 @@ class TestFetchCli(unittest.TestCase):
                 ['--date', DATE_TEXT], responses, root)
         urls = [url for url, _ in opener.calls]
         self.assertNotIn(fetch.page_url('menu', AIRAC_DATE), urls)
-        self.assertEqual(urls, [fetch.page_url(page, AIRAC_DATE)
+        self.assertEqual(urls, [enr_url(page)
                                 for page in pages])
-        self.assertEqual(sleeper.calls, [2.0] * (len(fetch.ENR_PAGES) + 1))
+        self.assertEqual(sleeper.calls, [2.0] * (len(ENR_ALL) + 1))
         self.assertEqual(code, 0)
         self.assertIn('menu: cached', out)
         self.assertIn('cached: 1', out)
@@ -212,7 +226,7 @@ class TestFetchCli(unittest.TestCase):
         ])
         self.assertEqual(sleeper.calls, [2.0])
         self.assertEqual(code, 1)
-        self.assertIn(f'not attempted: {len(fetch.ENR_PAGES) + 1}', out)
+        self.assertIn(f'not attempted: {len(ENR_ALL) + 1}', out)
 
     def test_zero_limit_with_no_cached_menu_aborts(self):
         with TemporaryCache() as root:
@@ -237,7 +251,7 @@ class TestFetchCli(unittest.TestCase):
         self.assertIn('menu: needed but not cached', out)
         self.assertIn('AD 2 pages: unknown until the menu is fetched', out)
         self.assertIn('cached: 0', out)
-        self.assertIn(f'would fetch: {len(fetch.ENR_PAGES) + 1}', out)
+        self.assertIn(f'would fetch: {len(ENR_ALL) + 1}', out)
         self.assertIn(fetch.page_url('menu', AIRAC_DATE), out)
         self.assertIn(fetch.page_url('ENR-2.1', AIRAC_DATE), out)
 
@@ -257,14 +271,14 @@ class TestFetchCli(unittest.TestCase):
         self.assertEqual(before, after)
         self.assertIn('menu: cached', out)
         self.assertIn('cached: 2', out)
-        pages = (['menu'] + list(fetch.ENR_PAGES)
+        pages = (['menu'] + list(ENR_ALL)
                  + ['AD-2.EGKK', 'AD-2.EGKR'])
         would_fetch = [page for page in pages
                        if page not in ('menu', 'ENR-2.1')]
         self.assertIn(f'would fetch: {len(would_fetch)}', out)
         self.assertIn(fetch.page_url('menu', AIRAC_DATE), out)
         for page in would_fetch[:10]:
-            self.assertIn(fetch.page_url(page, AIRAC_DATE), out)
+            self.assertIn(enr_url(page), out)
         self.assertIn(f'... and {len(would_fetch) - 10} more', out)
 
     def test_dry_run_with_icao_never_lists_the_menu(self):
@@ -277,12 +291,12 @@ class TestFetchCli(unittest.TestCase):
         self.assertEqual(sleeper.calls, [])
         self.assertEqual(code, 0)
         self.assertIn('cached: 1', out)
-        pages = list(fetch.ENR_PAGES) + ['AD-2.EGKA', 'AD-2.EGKK']
+        pages = list(ENR_ALL) + ['AD-2.EGKA', 'AD-2.EGKK']
         would_fetch = [page for page in pages if page != 'ENR-2.1']
         self.assertIn(f'would fetch: {len(would_fetch)}', out)
         self.assertNotIn(fetch.page_url('menu', AIRAC_DATE), out)
         for page in would_fetch[:10]:
-            self.assertIn(fetch.page_url(page, AIRAC_DATE), out)
+            self.assertIn(enr_url(page), out)
         self.assertIn(f'... and {len(would_fetch) - 10} more', out)
 
     def test_failure_file_lists_every_failure_from_the_run(self):
@@ -292,7 +306,7 @@ class TestFetchCli(unittest.TestCase):
                 (404, b''), (500, b''), (404, b''), (404, b''),
             ]
             responses += [(200, page_html(page))
-                          for page in fetch.ENR_PAGES[4:]]
+                          for page in ENR_ALL[4:]]
             responses += [(200, page_html('AD-2.EGKK')),
                           (200, page_html('AD-2.EGKR'))]
             code, _, _, _, _ = run_cli(
