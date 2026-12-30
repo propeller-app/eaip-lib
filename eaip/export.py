@@ -1864,6 +1864,18 @@ _DANGER_MARKERS = (
     ('preflight', re.compile(r'\bPre-flight information\b', re.IGNORECASE)),
     ('si', re.compile(r'\bSI \d{4}/\d+\b', re.IGNORECASE)),
 )
+_NOTAM_ACTIVATION_RE = re.compile(r'\bactivated\s+by\s+NOTAM\b', re.IGNORECASE)
+
+
+def _activated_by_notam(activation: typing.Iterable[str]) -> bool:
+    """
+    Whether ENR-5.1 explicitly prints "activated by NOTAM" among the
+    activation texts. Only that printed phrase counts; AUP/UUP, J Series
+    NOTAM wording without the phrase, schedules and "See above." do not.
+    """
+    return any(
+        _NOTAM_ACTIVATION_RE.search(re.sub(r'\s+', ' ', text or ''))
+        for text in activation)
 
 
 def _danger_markers(remarks: typing.Optional[str]) -> typing.List[str]:
@@ -1906,14 +1918,18 @@ def export_danger(
 
     Entry keys are always ``name``, ``upper_limit``, ``lower_limit``,
     ``ident``, ``eaip_ident``, ``boundary``, ``section``, ``approximate``,
-    ``exclusions``, ``source`` and ``markers``. ``ident`` is the label form
-    with the leading ``EG`` removed (``EGD044`` -> ``D044``) and
-    ``eaip_ident`` is the printed ident. Limits are as printed (``FL 195`` ->
-    ``FL195``); boundary points are WGS84 decimal degrees and the ring is
-    closed (first equals last). A record missing from ``boundaries`` is
-    reported in ``skipped``, not raised. ``markers`` lists the remarks markers
-    present, in the fixed order ``suacs``, ``suaais``, ``preflight``, ``si``;
-    absent markers are omitted and the list is empty when none is printed.
+    ``exclusions``, ``source``, ``markers`` and ``activated_by_notam``.
+    ``ident`` is the label form with the leading ``EG`` removed (``EGD044`` ->
+    ``D044``) and ``eaip_ident`` is the printed ident. Limits are as printed
+    (``FL 195`` -> ``FL195``); boundary points are WGS84 decimal degrees and
+    the ring is closed (first equals last). A record missing from
+    ``boundaries`` is reported in ``skipped``, not raised. ``markers`` lists
+    the remarks markers present, in the fixed order ``suacs``, ``suaais``,
+    ``preflight``, ``si``; absent markers are omitted and the list is empty
+    when none is printed. ``activated_by_notam`` is True only when an
+    activation text explicitly prints "activated by NOTAM" (case-insensitive);
+    it is never inferred from schedules, AUP/UUP or other NOTAM wording. Every
+    ``skipped`` entry also carries that boolean.
 
     :param records: Records from :func:`eaip.enr51.parse_enr51`.
     :param boundaries: The parsed mapping from
@@ -1931,6 +1947,8 @@ def export_danger(
         ident = record['ident']
         name = record['name']
         section = record['section']
+        activated_by_notam = _activated_by_notam(
+            record.get('activation') or [])
         limits = record.get('limits') or {}
         upper_limit = limits.get('upper')
         upper_text = '' if upper_limit is None else (upper_limit.get('text') or '')
@@ -1941,6 +1959,7 @@ def export_danger(
                 'name': name,
                 'section': section,
                 'reason': 'uas_only',
+                'activated_by_notam': activated_by_notam,
             })
             continue
 
@@ -1951,6 +1970,7 @@ def export_danger(
                 'name': name,
                 'section': section,
                 'reason': upper or 'missing upper limit',
+                'activated_by_notam': activated_by_notam,
             })
             continue
 
@@ -1973,6 +1993,7 @@ def export_danger(
                 'name': name,
                 'section': section,
                 'reason': 'missing boundary',
+                'activated_by_notam': activated_by_notam,
             })
             continue
 
@@ -1988,6 +2009,7 @@ def export_danger(
             'exclusions': list(parsed.get('exclusions') or []),
             'source': 'ENR-5.1',
             'markers': _danger_markers(record.get('remarks')),
+            'activated_by_notam': activated_by_notam,
         })
 
     labels = [entry['ident'] for entry in result['danger']]

@@ -387,3 +387,9 @@
 - Done: all six >3 NM outliers classified as FIR/CTA annotations with nearest FIR/CTA path evidence; `fit.coordinate_pairing` confirms 73 pairs from 73 lat/75 lon runs, 0 ambiguous longitude candidates (2 unpaired longitudes are split duplicate-glyph labels), so no wrong pairing moves a boundary point.
 - Tests/output: tests first in `tests/test_enr618.py` (28 tests); full suite `uv run python -m unittest discover -s tests` 633/633 OK (345.610 s); regenerated `out/asr.json`, `~/caa-map/trial-new/l17-overlay.png` (connectors blue, >3 NM orange, FIR outer edge teal) and log `~/caa-map/trial-new/l17b.txt`.
 - Issues: one unlabelled 1.237 px² sliver remains at the central Scotland connector junction (not an ASR, not exported); no other unresolved issues, no network, no commit.
+
+## 2026-12-30 (L18)
+- Done: `eaip/export.py` adds `activated_by_notam` boolean to every ENR-5.1 `danger.json` entry and `danger_skipped.json` entry; true only when an activation text explicitly prints `activated by NOTAM` (case-insensitive, including scheduled `... and as activated by NOTAM`), never inferred from AUP/UUP, schedules, J Series NOTAM or `See above.`.
+- Tests: 2 invented-data tests added first in `tests/test_export_danger_vors.py` (strict phrase variants, non-inference, fixture/skipped counts); targeted 26/26 OK; full suite 635/635 OK (343.228 s).
+- Counts: cached 2026-12-24 ENR-5.1 has 1,461 areas; 205 explicitly NOTAM-activated (201 Danger, 4 Restricted, 0 Prohibited), 1,256 false. All 205 are among the 268 exported areas (205 true / 63 false); all 1,193 skipped are false.
+- Issues: cached page also has 4 `See above.` and 4 J-Series-only records; left false because the explicit phrase is absent; no network, no commit.

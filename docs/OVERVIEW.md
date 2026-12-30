@@ -71,7 +71,8 @@ Commands:
   other 282 coordinate rows unexported); `atzs.json`, `ctrs.json`, `tmz_rmz.json` (7 records, 1
   failure LAND'S END RMZ); `fmcs.json` (30); `lars.json` (27); `military_atzs.json` (36; 2 null
   centres); `matz_raw.json` (27, Warton null core).
-- **ENR**: `ctas.json` (383), `tma.json` (39), `fir_uir.json` (4), `danger.json` (268; 1,193 skipped:
+- **ENR**: `ctas.json` (383), `tma.json` (39), `fir_uir.json` (4), `danger.json` (268, each with
+  strict `activated_by_notam` from printed ENR-5.1 activation text; 1,193 skipped:
   227 AUP/UUP + 966 uas_only), `navaids.json` (33), `aerial_sites.json` (380), `bird_areas.json` (19),
   `enr53_hazards.json` (96: HIRTA 38, GVS 40, laser 18), `aiaa_ata.json` (14: 9 AIAA + 5 ATA).
 - **ENR 6-18 chart** (optional when `EG-ENR-6-18.pdf` is cached): `asr.json` with the 20 ENR 1.7

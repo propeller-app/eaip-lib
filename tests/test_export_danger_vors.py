@@ -16,6 +16,7 @@ ENR41 = pathlib.Path(__file__).parent / 'fixtures' / 'EG-ENR-4.1.html'
 DANGER_KEYS = {
     'name', 'upper_limit', 'lower_limit', 'ident', 'eaip_ident', 'boundary',
     'section', 'approximate', 'exclusions', 'source', 'markers',
+    'activated_by_notam',
 }
 MARKERS = ('suacs', 'suaais', 'preflight', 'si')
 UPPER_RE = re.compile(r'^(FL\d+|UNL|\d+ FT (ALT|AGL))$')
@@ -41,12 +42,14 @@ def _synthetic_vor(ident='XXX', declination=None, magnetic_variation=None):
     }
 
 
-def _synthetic_danger(upper='1000 FT ALT', lower='SFC', remarks=None):
+def _synthetic_danger(upper='1000 FT ALT', lower='SFC', remarks=None,
+                      activation=None):
     return {
         'ident': 'EGX001',
         'name': 'TEST',
         'section': 'Danger Area',
         'remarks': remarks,
+        'activation': list(activation or []),
         'limits': {
             'upper': {'text': upper, 'value': None, 'uom': None,
                       'code': None, 'annotation': None},
@@ -100,6 +103,7 @@ class TestExportDanger(unittest.TestCase):
             self.assertIsInstance(entry['markers'], list)
             self.assertEqual(entry['markers'], [marker for marker in MARKERS
                                                 if marker in entry['markers']])
+            self.assertIsInstance(entry['activated_by_notam'], bool)
             self.assertEqual(entry['source'], 'ENR-5.1')
             self.assertTrue(entry['boundary'])
             for point in entry['boundary']:
@@ -216,6 +220,54 @@ class TestExportDanger(unittest.TestCase):
             sum(1 for entry in self.exported['danger']
                 if entry['markers'] == []),
             29)
+
+    def test_notam_activation_flag_counts(self):
+        # Explicit printed phrase "activated by NOTAM" (case-insensitive)
+        # occurs on 205 of the 1307 fixture areas, all exported:
+        # 201 Danger Area + 4 Restricted Area.
+        by_ident = {entry['eaip_ident']: entry
+                    for entry in self.exported['danger']}
+        self.assertEqual(
+            sum(entry['activated_by_notam']
+                for entry in self.exported['danger']), 205)
+        self.assertEqual(
+            {section: sum(entry['activated_by_notam']
+                          for entry in self.exported['danger']
+                          if entry['section'] == section)
+             for section in ('Danger Area', 'Prohibited Area',
+                             'Restricted Area')},
+            {'Danger Area': 201, 'Prohibited Area': 0,
+             'Restricted Area': 4})
+        self.assertIs(by_ident['EGD001']['activated_by_notam'], True)
+        self.assertIs(by_ident['EGD123']['activated_by_notam'], False)
+        self.assertIs(by_ident['EGR157']['activated_by_notam'], False)
+        self.assertTrue(all('activated_by_notam' in entry
+                            for entry in self.exported['skipped']))
+        self.assertFalse(any(entry['activated_by_notam']
+                             for entry in self.exported['skipped']))
+
+    def test_notam_activation_flag_never_infers(self):
+        # Only the printed "activated by NOTAM" wording sets the flag.
+        # Scheduled-plus-NOTAM and mixed case count; AUP/UUP, J Series NOTAM
+        # wording without the phrase, H24 and "See above." do not.
+        def flag(activation):
+            record = _synthetic_danger(activation=activation)
+            boundaries = {'EGX001': {
+                'points': [{'lat': 1.0, 'lng': 2.0}],
+                'exclusions': [], 'approximate': False}}
+            return export_danger([record], boundaries)['danger'][0][
+                'activated_by_notam']
+        self.assertIs(flag(['Activated by NOTAM.']), True)
+        self.assertIs(flag(['0800-1600 (0700-1500); and as activated by NOTAM.']), True)
+        self.assertIs(flag(['Mon-Thu 0900-1630; and as Activated by NOTAM.']), True)
+        self.assertIs(flag(['Activated by NOTAM.\nOnly available HN.']), True)
+        self.assertIs(flag([]), False)
+        self.assertIs(flag(['H24']), False)
+        self.assertIs(flag(['As Per AUP / UUP']), False)
+        self.assertIs(flag(['See above.']), False)
+        self.assertIs(flag([
+            'Not permanently active. Periods when restrictions in place '
+            'promulgated by J Series NOTAM.']), False)
 
 
 class TestExportVors(unittest.TestCase):
@@ -346,6 +398,7 @@ class TestDangerVorsStrictness(unittest.TestCase):
         result = export_danger([record], {})
         self.assertEqual(result['danger'], [])
         self.assertEqual(result['skipped'][0]['reason'], 'As Per AUP / UUP')
+        self.assertIs(result['skipped'][0]['activated_by_notam'], False)
 
 
 class TestWriteFiles(unittest.TestCase):
