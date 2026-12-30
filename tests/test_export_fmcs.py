@@ -64,8 +64,102 @@ class TestExportFMCs(unittest.TestCase):
                 'the area defined by the following points and maintaining a '
                 'listening watch only on Example Radar frequency, 123.450 '
                 'MHz, are encouraged to select SSR code 0010. ' + BOUNDARY),
+            'boundary': [
+                {'lat': 52.0, 'lng': -1.0},
+                {'lat': 52.016666666666666, 'lng': -1.0166666666666666},
+                {'lat': 52.0, 'lng': -1.0},
+            ],
             'source': 'EGZZ AD 2.22.6',
         })
+
+    def test_boundary_ignores_trailing_prose_and_unicode_dash(self):
+        page = _page('EGZZ', '6 Frequency Monitoring Code (FMC)', [
+            'Pilots outside Example Ctrl within the area defined by the '
+            'following points and listening only on Example Radar, 123.450 '
+            'MHz, may select SSR code 0010.',
+            '520000N 0010000W \u2013 520100N 0010100W \u2013 '
+            '520000N 0010000W Selection of 0010 does not imply a service.',
+        ])
+        records, failures = export_fmcs({'EG-AD-2.EGZZ.html': page})
+        self.assertEqual(failures, [])
+        boundary = records[0]['boundary']
+        self.assertEqual(len(boundary), 3)
+        self.assertEqual(boundary[0], {'lat': 52.0, 'lng': -1.0})
+        self.assertEqual(boundary[-1], boundary[0])
+        self.assertIn('Selection of 0010',
+                      records[0]['text'])
+
+    def test_boundary_with_arc(self):
+        from eaip.airspace.boundary import _destination
+        centre = {'lat': 51.0, 'lng': -1.0}
+        start = _destination(centre, 270.0, 10.0)
+        end = _destination(centre, 0.0, 10.0)
+        def fmt(point):
+            def dms(v, lat):
+                hem = ('N' if v >= 0 else 'S') if lat else ('E' if v >= 0 else 'W')
+                v = abs(v)
+                d = int(v)
+                m = int((v - d) * 60)
+                s = round(((v - d) * 60 - m) * 60)
+                if s == 60:
+                    s, m = 0, m + 1
+                if m == 60:
+                    m, d = 0, d + 1
+                return f'{d:0{2 if lat else 3}d}{m:02d}{s:02d}{hem}'
+            return f"{dms(point['lat'], True)} {dms(point['lng'], False)}"
+        page = _page('EGZZ', '6 Frequency Monitoring Code (FMC)', [
+            'Pilots outside Example airspace within the area defined below '
+            'listening on Example Radar, 123.450 MHz, may select SSR code '
+            '0010. ' + fmt(end) + ' - ' + fmt(start) +
+            ' thence clockwise by the arc of a circle radius 10 NM centred '
+            'on ' + fmt(centre) + ' to ' + fmt(end) + '.',
+        ])
+        records, failures = export_fmcs({'EG-AD-2.EGZZ.html': page})
+        self.assertEqual(failures, [])
+        boundary = records[0]['boundary']
+        self.assertGreater(len(boundary), 30)
+        self.assertAlmostEqual(boundary[0]['lat'], end['lat'], places=3)
+        self.assertAlmostEqual(boundary[0]['lng'], end['lng'], places=3)
+        self.assertEqual(boundary[-1], boundary[0])
+
+    def test_unclosed_boundary_is_kept_as_prose_and_reported(self):
+        page = _page('EGZZ', '6 Frequency Monitoring Code (FMC)', [
+            'Pilots outside Example airspace within the area defined below '
+            'listening on Example Radar, 123.450 MHz, may select SSR code '
+            '0010. 520000N 0010000W - 520100N 0010100W - 520200N 0010200W.',
+        ])
+        records, failures = export_fmcs({'EG-AD-2.EGZZ.html': page})
+        self.assertEqual(len(records), 1)
+        self.assertIsNone(records[0]['boundary'])
+        self.assertIn('520200N 0010200W', records[0]['text'])
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures[0]['icao'], 'EGZZ')
+        self.assertEqual(failures[0]['code'], '0010')
+        self.assertIn('boundary failed to parse', failures[0]['reason'])
+        self.assertIn('not closed', failures[0]['reason'])
+
+    def test_prose_only_radius_is_kept_and_reported_not_guessed(self):
+        page = _page('EGZZ', '6 Frequency Monitoring Code (FMC)', [
+            'Pilots outside Example airspace within a 20 NM radius of the '
+            'airport listening on Example Radar, 123.450 MHz, may select SSR '
+            'code 0010.',
+        ])
+        records, failures = export_fmcs({'EG-AD-2.EGZZ.html': page})
+        self.assertEqual(len(records), 1)
+        self.assertIsNone(records[0]['boundary'])
+        self.assertIn('within a 20 NM radius', records[0]['text'])
+        self.assertEqual(len(failures), 1)
+        self.assertIn('boundary failed to parse', failures[0]['reason'])
+        self.assertIn('no coordinate boundary', failures[0]['reason'])
+
+    def test_fixture_gatwick_fmc_boundary_parses(self):
+        page = (FIXTURES / 'EG-AD-2.EGKK.html').read_text(encoding='utf-8')
+        records, failures = export_fmcs({'EG-AD-2.EGKK.html': page})
+        self.assertEqual(failures, [])
+        self.assertEqual([record['code'] for record in records], ['7012'])
+        boundary = records[0]['boundary']
+        self.assertEqual(len(boundary), 9)
+        self.assertEqual(boundary[0], boundary[-1])
 
     def test_two_codes_in_one_clause_share_frequency_and_text(self):
         page = _page('EGZZ', '6 Frequency Monitoring Code (FMC)', [

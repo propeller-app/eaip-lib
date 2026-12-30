@@ -393,3 +393,10 @@
 - Tests: 2 invented-data tests added first in `tests/test_export_danger_vors.py` (strict phrase variants, non-inference, fixture/skipped counts); targeted 26/26 OK; full suite 635/635 OK (343.228 s).
 - Counts: cached 2026-12-24 ENR-5.1 has 1,461 areas; 205 explicitly NOTAM-activated (201 Danger, 4 Restricted, 0 Prohibited), 1,256 false. All 205 are among the 268 exported areas (205 true / 63 false); all 1,193 skipped are false.
 - Issues: cached page also has 4 `See above.` and 4 J-Series-only records; left false because the explicit phrase is absent; no network, no commit.
+
+## 2026-12-30 (L6)
+- Done: `eaip/export.py` exports parsed `boundary` geometry on each FMC record (coordinate/arc shapes, typographic dashes, trailing non-boundary prose ignored) and appends explicit `boundary failed to parse: ...` entries to `fmc_failures.json` while keeping original prose in `text`; unclosed or point-radius-only prose is not guessed.
+- Tests: 5 invented-data tests added first in `tests/test_export_fmcs.py` (closed polygon, unicode dash/trailing prose, arc, unclosed failure, radius prose failure) and Gatwick fixture boundary parsed; targeted 26/26 OK; full suite 640/640 OK (342.178 s).
+- Counts: cached 2026-12-24 AD 2 pages yield 30 FMC records, 28 with parsed closed boundaries and 2 explicit failures (EGNT 3737 unclosed vertex list; EGSH 7350 `within a 20 NM radius` with no printed centre).
+- Verify: cache-only `--date 2026-12-24` to `../trial-new/l6-out` reports `fmcs.json: 30 entries`, `fmc_failures.json: 2 failures` (EGNT 3737 unclosed, EGSH 7350 no coordinate boundary), 28 with parsed closed boundaries (7 with arcs), exit 1 includes those plus Woodvale VFR.
+- Issues: chart `squawk` on ENR CTA/TMA stays empty (ENR-2.1 has no printed SSR code); no network, no commit.

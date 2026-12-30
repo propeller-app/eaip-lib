@@ -7,8 +7,9 @@ import typing
 from bs4 import BeautifulSoup
 
 from eaip.amendments import remove_noncurrent_amendments
-from eaip.airspace.boundary import (BoundaryError, parse_ad2_boundary,
-                                    parse_boundaries)
+from eaip.airspace.boundary import (BoundaryError, _ARC_RE, _COORD_RE,
+                                    parse_ad2_boundary, parse_boundaries,
+                                    parse_boundary)
 from eaip.enr21 import _text_with_breaks, parse_enr21, tmz_rmz_flags
 from eaip.enr22 import match_icao, parse_enr22, parse_military_atzs
 from eaip.enr41 import parse_enr41
@@ -1080,6 +1081,53 @@ def _fmc_frequency_strings(clause: str) -> typing.List[str]:
     return values
 
 
+_FMC_DASH_RE = re.compile(r'[\u2010-\u2015\u2212]')
+
+
+def _fmc_boundary(text: str) -> typing.List[typing.Dict[str, float]]:
+    """
+    Parse the printed coordinate/arc boundary shape in an FMC record text.
+
+    The shape starts at the first DMS coordinate and runs through the
+    connected coordinate tokens, ``-`` separators (including typographic
+    dashes) and ``thence ... arc of a circle ...`` phrases. Trailing prose
+    after the last closed vertex is ignored; a missing start, an unclosed
+    ring or any unrecognised gap is passed to :func:`parse_boundary` and
+    raises :class:`BoundaryError` rather than guessing a polygon.
+    """
+    normalised = _FMC_DASH_RE.sub('-', text)
+    start = _COORD_RE.search(normalised)
+    if start is None:
+        raise BoundaryError('no coordinate boundary printed')
+    position = start.end()
+    while True:
+        while position < len(normalised) and normalised[position].isspace():
+            position += 1
+        if position >= len(normalised) or normalised[position] == '.':
+            break
+        if normalised[position] == '-':
+            after_dash = position + 1
+            while (after_dash < len(normalised)
+                   and normalised[after_dash].isspace()):
+                after_dash += 1
+            coordinate = _COORD_RE.match(normalised, after_dash)
+            if coordinate is not None:
+                position = coordinate.end()
+                continue
+            arc = _ARC_RE.match(normalised, position)
+            if arc is not None:
+                position = arc.end()
+                continue
+            break
+        arc = _ARC_RE.match(normalised, position)
+        if arc is not None:
+            position = arc.end()
+            continue
+        break
+    shape = normalised[start.start():position].strip()
+    return parse_boundary(shape)
+
+
 def _fmc_inherited_clause(
         clauses: typing.List[str],
         index: int,
@@ -1113,14 +1161,19 @@ def export_fmcs(
     ``icao``, ``code`` (four characters as printed, leading zeros kept),
     ``frequency`` (a list of ``xxx.xxx`` strings as printed), ``text`` (the
     applicability wording verbatim with whitespace collapsed, including the
-    printed boundary when the clause has one) and ``source``
-    (``'<ICAO> AD 2.22.<subsection>'``). Two codes in one clause give two
-    records with the same frequency and text; a later independent clause keeps
-    its own frequency and text. A code whose clause has no frequency inherits
-    the nearest earlier listening-watch clause only when that clause prints
-    exactly one frequency (the printed ``fulfilling the above criteria``
-    reference); otherwise it is a failure. No code is chosen as primary, no
-    boundary is parsed and the same code on different aerodromes is kept.
+    printed boundary when the clause has one), ``boundary`` (closed WGS84
+    points when the printed coordinates/arcs form a valid shape, else None)
+    and ``source`` (``'<ICAO> AD 2.22.<subsection>'``). Two codes in one clause
+    give two records with the same frequency, text and boundary; a later
+    independent clause keeps its own frequency and text. A code whose clause
+    has no frequency inherits the nearest earlier listening-watch clause only
+    when that clause prints exactly one frequency (the printed ``fulfilling
+    the above criteria`` reference); otherwise it is a failure. No code is
+    chosen as primary and the same code on different aerodromes is kept.
+    Unparseable boundary/shape prose stays in ``text`` with ``boundary`` None
+    and is reported in the failures list with reason
+    ``boundary failed to parse: ...``; a section that prints no boundary or
+    area prose simply has ``boundary`` None and is not a failure.
 
     Only the Frequency Monitoring Code section counts. A page without that
     section is not a failure. A section that prints no code, and any printed
@@ -1226,11 +1279,24 @@ def export_fmcs(
                     record_text = (record_text + ' '
                                    + ' '.join(boundary_clauses))
 
+                boundary = None
+                if (_FMC_BOUNDARY_RE.search(record_text) is not None
+                        or _FMC_AREA_RE.search(record_text) is not None):
+                    try:
+                        boundary = _fmc_boundary(record_text)
+                    except BoundaryError as error:
+                        failures.append({
+                            'icao': icao,
+                            'source': source,
+                            'code': code,
+                            'reason': f'boundary failed to parse: {error}',
+                        })
                 records.append({
                     'icao': icao,
                     'code': code,
                     'frequency': list(frequencies),
                     'text': record_text,
+                    'boundary': boundary,
                     'source': source,
                 })
 

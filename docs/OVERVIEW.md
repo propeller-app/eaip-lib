@@ -69,7 +69,7 @@ Commands:
 - **AD 2** (116 aerodromes): airfields.json (name, ICAO, location, elevation, runways, frequencies,
   services, charts, light_beacon, source date); AD 2.19 `aerodrome_navaids.json` (59 NDB + 49 DME;
   other 282 coordinate rows unexported); `atzs.json`, `ctrs.json`, `tmz_rmz.json` (7 records, 1
-  failure LAND'S END RMZ); `fmcs.json` (30); `lars.json` (27); `military_atzs.json` (36; 2 null
+  failure LAND'S END RMZ); `fmcs.json` (30; 28 with parsed `boundary`, 2 reported in `fmc_failures.json` for unclosed/point-radius prose); `lars.json` (27); `military_atzs.json` (36; 2 null
   centres); `matz_raw.json` (27, Warton null core).
 - **ENR**: `ctas.json` (383), `tma.json` (39), `fir_uir.json` (4), `danger.json` (268, each with
   strict `activated_by_notam` from printed ENR-5.1 activation text; 1,193 skipped:
@@ -115,7 +115,6 @@ Commands:
   AD 2.19 DME elevation missing and remark `<br/>` joins lack spaces (L16).
 - ENR 5.2 remaining 79 rows and ENR 5.3 other categories / 29 small HIRTAs await chart-visibility
   decisions (L15/L8); ENR 3.1/3.2/4.4 fetched not parsed; hospital/VFR heliport dedup key (L9) and
-  FMC boundary geometry (L6) open.
 
 ## 7. Tests
 

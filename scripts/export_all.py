@@ -357,8 +357,9 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
     AD 2 page and row failures are written to ``ad2_failures.json`` in the
     output directory; ENR-2.1 boundary failures are written to
     ``enr_failures.json``. Every AD 2.22 Frequency Monitoring Code is written
-    to ``fmcs.json`` and any code that cannot be paired is written to
-    ``fmc_failures.json``. None of these stops the other output, and the ENR
+    to ``fmcs.json``; any code that cannot be paired or FMC boundary shape
+    that fails to parse is written to ``fmc_failures.json``. None of these
+    stops the other output, and the ENR
     failure file is written as an empty list when there are none. When the
     optional ENR-1.6 page is present, ``lars.json`` and
     ``lars_failures.json`` are written. When it is absent or cannot be
