@@ -43,6 +43,7 @@ from eaip.export import (AERIAL_SITES_FAILURES_FILE, AERIAL_SITES_FILE,
                          LARS_FILE, MATZ_FAILURES_FILE, MATZ_FILE,
                          MILITARY_ATZ_FAILURES_FILE, MILITARY_ATZ_FILE,
                          NAVAIDS_FILE, NAVAIDS_SKIPPED_FILE,
+                         link_heliport_overlaps,
                          write_aerial_sites_file,
                          write_aerodrome_navaids_file,
                          write_aiaa_ata_file,
@@ -508,6 +509,18 @@ def export_all(out_dir=OUT, fixtures_dir=FIXTURES, pages_dir=None, date=None,
 
     vfr_outputs = (_write_vfr_outputs(out_dir, cache_root)
                    if date is not None else {})
+    if aerial and vfr_outputs.get('vfr_sites'):
+        linked_aerial, linked_vfr, matches = link_heliport_overlaps(
+            aerial['aerial_sites'], vfr_outputs['vfr_sites'])
+        if matches:
+            aerial['aerial_sites'] = linked_aerial
+            vfr_outputs['vfr_sites'] = linked_vfr
+            for filename, records in (
+                    (AERIAL_SITES_FILE, linked_aerial),
+                    (VFR_SITES_FILE, linked_vfr)):
+                with open(pathlib.Path(out_dir) / filename, 'w',
+                          encoding='utf-8') as handle:
+                    json.dump(records, handle, ensure_ascii=False, indent=1)
 
     matz_path = pathlib.Path(pages_dir) / MATZ_PAGE
     matz_html = (matz_path.read_text(encoding='utf-8')

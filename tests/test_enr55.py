@@ -4,7 +4,8 @@ import tempfile
 import unittest
 
 from eaip.enr55 import parse_enr55, parse_enr55_geometry, parse_enr55_types
-from eaip.export import export_aerial_sites, write_aerial_sites_file
+from eaip.export import (export_aerial_sites, link_heliport_overlaps,
+                         write_aerial_sites_file)
 
 
 def _span(value, tag):
@@ -409,6 +410,95 @@ class TestExport(unittest.TestCase):
                 self.assertTrue(path.is_file(), filename)
                 self.assertEqual(json.loads(path.read_text(encoding='utf-8')),
                                  result[key])
+
+
+def _heliport_aerial(name, lat, lng, row_id='1', activity='hospital'):
+    return {
+        'row_id': row_id,
+        'name': name,
+        'activity_type': activity,
+        'geometry': {'shape': 'point',
+                     'location': {'lat': lat, 'lng': lng}},
+        'vfr_id': 'H7',
+    }
+
+
+def _heliport_vfr(name, lat, lng, site_type='HELI'):
+    return {
+        'name': name,
+        'type': site_type,
+        'location': {'lat': lat, 'lng': lng},
+        'ident': None,
+    }
+
+
+class TestHeliportOverlap(unittest.TestCase):
+
+    def test_matching_name_and_near_coordinates_get_the_same_key(self):
+        aerial = [_heliport_aerial(
+            'BRISTOL SOUTHMEAD HOSPITAL HELICOPTER LANDING SITE',
+            51.493611111111115, -2.5925000000000002)]
+        vfr = [_heliport_vfr(
+            'Southmead Hospital', 51.493675, -2.592541666666667)]
+        linked_aerial, linked_vfr, matches = link_heliport_overlaps(
+            aerial, vfr)
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(linked_aerial[0]['dedupe_key'],
+                         linked_vfr[0]['dedupe_key'])
+        self.assertTrue(
+            linked_aerial[0]['dedupe_key'].startswith('heliport:SOUTHMEAD:'))
+        self.assertIn('51.49364,-2.59252',
+                      linked_aerial[0]['dedupe_key'])
+        self.assertNotIn('dedupe_key', aerial[0])
+        self.assertNotIn('dedupe_key', vfr[0])
+        self.assertAlmostEqual(matches[0]['distance_nm'], 0.004, places=3)
+        self.assertEqual(matches[0]['aerial_site']['name'], aerial[0]['name'])
+        self.assertEqual(matches[0]['vfr_site']['name'], vfr[0]['name'])
+
+    def test_name_and_coordinate_rules_are_both_required(self):
+        aerial = [
+            _heliport_aerial('ALPHA HOSPITAL HELICOPTER LANDING SITE',
+                             51.0, -1.0, '1'),
+            _heliport_aerial('BRAVO HOSPITAL HELICOPTER LANDING SITE',
+                             52.0, -2.0, '2'),
+            _heliport_aerial('CHARLIE HELIPORT', 53.0, -3.0, '3',
+                             activity='heliport'),
+            _heliport_aerial('DELTA HOSPITAL HELICOPTER LANDING SITE',
+                             54.0, -4.0, '4'),
+        ]
+        vfr = [
+            _heliport_vfr('Different Name', 51.0, -1.0),
+            _heliport_vfr('Bravo Hospital', 52.1, -2.0),
+            _heliport_vfr('Charlie Heliport', 53.0, -3.0),
+            _heliport_vfr('Delta Hospital', 54.0, -4.0, site_type='AD'),
+        ]
+        linked_aerial, linked_vfr, matches = link_heliport_overlaps(
+            aerial, vfr)
+        self.assertEqual(matches, [])
+        self.assertTrue(all('dedupe_key' not in site
+                            for site in linked_aerial + linked_vfr))
+
+    def test_ambiguous_candidates_are_not_guessed(self):
+        aerial = [_heliport_aerial(
+            'AMBIGUOUS HOSPITAL HELICOPTER LANDING SITE', 51.0, -1.0)]
+        vfr = [_heliport_vfr('Ambiguous Hospital', 51.0, -1.0),
+               _heliport_vfr('Ambiguous Hospital Heliport', 51.00001, -1.0)]
+        _, _, matches = link_heliport_overlaps(aerial, vfr)
+        self.assertEqual(matches, [])
+
+    def test_unrelated_records_are_preserved_unchanged(self):
+        aerial = [_heliport_aerial('ALPHA HOSPITAL', 51.0, -1.0),
+                  _heliport_aerial('OTHER GLIDER SITE', 52.0, -2.0,
+                                   activity='glider')]
+        vfr = [_heliport_vfr('Alpha Hospital', 51.0001, -1.0)]
+        linked_aerial, linked_vfr, matches = link_heliport_overlaps(
+            aerial, vfr)
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(linked_aerial[0]['dedupe_key'],
+                         linked_vfr[0]['dedupe_key'])
+        self.assertNotIn('dedupe_key', linked_aerial[1])
+        self.assertEqual(len(linked_aerial), 2)
+        self.assertEqual(len(linked_vfr), 1)
 
 
 if __name__ == '__main__':

@@ -400,3 +400,10 @@
 - Counts: cached 2026-12-24 AD 2 pages yield 30 FMC records, 28 with parsed closed boundaries and 2 explicit failures (EGNT 3737 unclosed vertex list; EGSH 7350 `within a 20 NM radius` with no printed centre).
 - Verify: cache-only `--date 2026-12-24` to `../trial-new/l6-out` reports `fmcs.json: 30 entries`, `fmc_failures.json: 2 failures` (EGNT 3737 unclosed, EGSH 7350 no coordinate boundary), 28 with parsed closed boundaries (7 with arcs), exit 1 includes those plus Woodvale VFR.
 - Issues: chart `squawk` on ENR CTA/TMA stays empty (ENR-2.1 has no printed SSR code); no network, no commit.
+
+## 2026-12-30 (L9)
+- Done: `eaip/export.py:link_heliport_overlaps` links ENR-5.5 `hospital` point sites to VFR `HELI` sites when coordinates are within 0.1 NM and the distinctive name tokens (generic HOSPITAL/HELICOPTER/LANDING/SITE/HELIPAD/HELIPORT words removed) are a subset in either direction; strict one-to-one matches get the same `dedupe_key` (`heliport:<short name>:<midpoint lat>,<midpoint lng>`) on copies of both records, leaving all records present. `scripts/export_all.py` applies it after both exports and rewrites both files.
+- Tests: 5 invented tests added first in `tests/test_enr55.py` plus one `export_all` cache/output integration test in `tests/test_vfr.py`; targeted 125/125 OK; full suite 645/645 OK (352.284 s).
+- Match report (cached 2026-12-24 ENR 5.5 + 2026-10-29 VFR CSV): 60 hospital aerial sites and 98 VFR HELI sites retained; 2 links: BRISTOL SOUTHMEAD ... (row 15816, H7) <-> Southmead Hospital at 0.00414 NM (`heliport:SOUTHMEAD:51.49364,-2.59252`) and YSBYTY GWYNEDD ... (row 15856, H47) <-> Ysbyty Gwynedd at 0.008357 NM (`heliport:YSBYTY GWYNEDD:53.20868,-4.15718`).
+- Verify: cache-only `--date 2026-12-24` to `../trial-new/l9-out` wrote 380 aerial sites (60 hospital) and 671 VFR sites (98 HELI) with 2 shared dedupe keys in both files; exit 1 unchanged (Woodvale plus the 2 L6 FMC boundary failures).
+- Issues: names differ by town prefix/generic suffix so exact name or exact coordinate equality alone would find 0 links; matching is deliberately strict with a one-to-one rule to avoid guessing. No network, no commit.

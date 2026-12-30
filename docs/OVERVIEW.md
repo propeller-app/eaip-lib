@@ -114,7 +114,8 @@ Commands:
 - L975 Crossing Area unverified; pickle-cache expiry and `Airfield.ppr` hardcoded False open;
   AD 2.19 DME elevation missing and remark `<br/>` joins lack spaces (L16).
 - ENR 5.2 remaining 79 rows and ENR 5.3 other categories / 29 small HIRTAs await chart-visibility
-  decisions (L15/L8); ENR 3.1/3.2/4.4 fetched not parsed; hospital/VFR heliport dedup key (L9) and
+  decisions (L15/L8); ENR 3.1/3.2/4.4 fetched not parsed; L9 links the 2 overlapping hospital
+  helipads (Southmead, Ysbyty Gwynedd) to their VFR HELI sites by shared `dedupe_key`; and
 
 ## 7. Tests
 

@@ -1125,6 +1125,55 @@ class TestExportAllWithVfr(TemporaryCache):
         self.assertIn('2026-09-03', text)
         self.assertIn('2026-11-26', text)
 
+    def test_hospital_aerial_site_and_vfr_heli_get_shared_dedupe_key(self):
+        pages = self.make_pages()
+        self.add_caches()
+        osp = (
+            '<html><body><div id="ENR-5.5"><table><thead>'
+            '<tr><th>Designation<br/>Lateral limits</th>'
+            '<th>Vertical Limits</th><th>Operator/User<br/>Tel No</th>'
+            '<th>Remarks<br/>Activity times</th></tr>'
+            '<tr><th>1</th><th>2</th><th>3</th><th>4</th></tr></thead><tbody>'
+            '<tr row_id="1"><td><p>'
+            '<span class="SD">BRAVO HOSPITAL HELICOPTER LANDING SITE</span>'
+            '<span class="sdParams" style="display: none;">'
+            'TAIRSPACE;TXT_NAME;1</span></p><p>'
+            '<span class="SD">554321N</span>'
+            '<span class="sdParams" style="display: none;">'
+            'TAIRSPACE_VERTEX;GEO_LAT;1</span> '
+            '<span class="SD">0021234W</span>'
+            '<span class="sdParams" style="display: none;">'
+            'TAIRSPACE_VERTEX;GEO_LONG;1</span></p></td><td><p>Upper limit: '
+            '<span class="SD">-</span><span class="sdParams" '
+            'style="display: none;">TAIRSPACE_VOLUME;VAL_DIST_VER_UPPER;1'
+            '</span></p><p>Lower limit: <span class="SD">-</span>'
+            '<span class="sdParams" style="display: none;">'
+            'TAIRSPACE_VOLUME;VAL_DIST_VER_LOWER;1</span></p></td>'
+            '<td><p>-</p></td><td><p/></td></tr>'
+            '</tbody></table></div></body></html>'
+        )
+        (pages / 'EG-ENR-5.5.html').write_text(osp, encoding='utf-8')
+        out = self.root / 'out'
+        record = vfr.parse_obstacle_row(obstacle_row(), 0)
+        with unittest.mock.patch.object(
+                vfr, 'read_obstacles_xls', return_value=([record], [])):
+            with contextlib.redirect_stdout(io.StringIO()):
+                result = run_export_all(out_dir=out, date='2026-11-26',
+                                        cache_root=self.root)
+        aerial = json.loads(
+            (out / 'aerial_sites.json').read_text(encoding='utf-8'))
+        sites = json.loads(
+            (out / 'vfr_sites.json').read_text(encoding='utf-8'))
+        key = aerial[0]['dedupe_key']
+        bravo = next(site for site in sites if site['name'] == 'BRAVO HELIPAD')
+        self.assertEqual(bravo['dedupe_key'], key)
+        self.assertEqual(result['aerial_sites'][0]['dedupe_key'], key)
+        self.assertEqual(
+            next(site for site in result['vfr_sites']
+                 if site['name'] == 'BRAVO HELIPAD')['dedupe_key'], key)
+        self.assertEqual(len(aerial), 1)
+        self.assertEqual(len(sites), 5)
+
     def test_missing_cache_is_reported_but_other_exports_still_run(self):
         self.make_pages()
         out = self.root / 'out'

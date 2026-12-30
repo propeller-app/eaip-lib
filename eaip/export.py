@@ -1,5 +1,6 @@
 import datetime
 import json
+import math
 import os
 import re
 import typing
@@ -2642,6 +2643,141 @@ def export_aerial_sites(
         })
 
     return sites, failures
+
+
+_HELIPORT_GENERIC_NAME_WORDS = frozenset({
+    'HOSPITAL', 'HELICOPTER', 'LANDING', 'SITE', 'HELIPAD', 'HELIPORT',
+})
+HELIPORT_OVERLAP_RADIUS_NM = 0.1
+
+
+def _heliport_name_tokens(name: str) -> typing.List[str]:
+    """Ordered distinctive words in a site name, generic descriptors removed."""
+    words = re.sub(r'[^A-Z0-9]+', ' ', (name or '').upper()).split()
+    tokens = []
+    for word in words:
+        if word in _HELIPORT_GENERIC_NAME_WORDS or word in tokens:
+            continue
+        tokens.append(word)
+    return tokens
+
+
+def _distance_nm(first: typing.Mapping[str, float],
+                 second: typing.Mapping[str, float]) -> float:
+    """Great-circle distance between two WGS84 points in nautical miles."""
+    lat1 = math.radians(first['lat'])
+    lat2 = math.radians(second['lat'])
+    delta_lat = lat2 - lat1
+    delta_lng = math.radians(second['lng'] - first['lng'])
+    value = (math.sin(delta_lat / 2.0) ** 2
+             + math.cos(lat1) * math.cos(lat2)
+             * math.sin(delta_lng / 2.0) ** 2)
+    return 3440.065 * 2.0 * math.asin(min(1.0, math.sqrt(value)))
+
+
+def link_heliport_overlaps(
+        aerial_sites: typing.Iterable[typing.Mapping[str, typing.Any]],
+        vfr_sites: typing.Iterable[typing.Mapping[str, typing.Any]],
+) -> typing.Tuple[typing.List[dict], typing.List[dict],
+                  typing.List[dict]]:
+    """
+    Link ENR-5.5 hospital helipads to the same site in the VFR database.
+
+    Both input collections are copied and never filtered. A link requires
+    all of: an ENR-5.5 ``hospital`` point site, a VFR ``HELI`` site within
+    :data:`HELIPORT_OVERLAP_RADIUS_NM` (0.1 NM), and compatible names. Names
+    are upper-cased, punctuation is ignored, the generic words HOSPITAL,
+    HELICOPTER, LANDING, SITE, HELIPAD and HELIPORT are removed, and the
+    shorter remaining token list must be a subset of the longer one (so
+    ``BRISTOL SOUTHMEAD ...`` matches ``Southmead Hospital``). Matching is
+    strict one-to-one: if either side has more than one candidate no link is
+    made.
+
+    Each linked pair gets the same ``dedupe_key`` on both copies, in the form
+    ``heliport:<SHORT NAME>:<midpoint lat>,<midpoint lng>`` with five decimal
+    places. Unmatched records are unchanged (no ``dedupe_key`` field).
+
+    :return: ``(aerial, vfr, matches)`` where ``matches`` lists the paired
+        names, locations, distance in NM and shared key for reporting.
+    """
+    linked_aerial = [dict(record) for record in aerial_sites]
+    linked_vfr = [dict(record) for record in vfr_sites]
+    aerial_candidates = []
+    for index, record in enumerate(linked_aerial):
+        if record.get('activity_type') != 'hospital':
+            continue
+        geometry = record.get('geometry') or {}
+        if geometry.get('shape') != 'point':
+            continue
+        location = geometry.get('location') or {}
+        if 'lat' not in location or 'lng' not in location:
+            continue
+        tokens = _heliport_name_tokens(record.get('name') or '')
+        if tokens:
+            aerial_candidates.append(
+                (index, record, location, tokens))
+    vfr_candidates = []
+    for index, record in enumerate(linked_vfr):
+        if record.get('type') != 'HELI':
+            continue
+        location = record.get('location') or {}
+        if 'lat' not in location or 'lng' not in location:
+            continue
+        tokens = _heliport_name_tokens(record.get('name') or '')
+        if tokens:
+            vfr_candidates.append(
+                (index, record, location, tokens))
+
+    candidates = []
+    aerial_options = {}
+    vfr_options = {}
+    for aerial_index, aerial, aerial_location, aerial_tokens in aerial_candidates:
+        for vfr_index, vfr, vfr_location, vfr_tokens in vfr_candidates:
+            if not (set(aerial_tokens) <= set(vfr_tokens)
+                    or set(vfr_tokens) <= set(aerial_tokens)):
+                continue
+            distance = _distance_nm(aerial_location, vfr_location)
+            if distance > HELIPORT_OVERLAP_RADIUS_NM:
+                continue
+            key = (aerial_index, vfr_index)
+            candidates.append((key, distance, aerial_location,
+                               vfr_location, aerial_tokens, vfr_tokens))
+            aerial_options.setdefault(aerial_index, []).append(vfr_index)
+            vfr_options.setdefault(vfr_index, []).append(aerial_index)
+
+    matches = []
+    for key, distance, aerial_location, vfr_location, aerial_tokens,             vfr_tokens in candidates:
+        aerial_index, vfr_index = key
+        if (len(aerial_options[aerial_index]) != 1
+                or len(vfr_options[vfr_index]) != 1):
+            continue
+        aerial = linked_aerial[aerial_index]
+        vfr = linked_vfr[vfr_index]
+        short_tokens = (aerial_tokens
+                        if len(aerial_tokens) <= len(vfr_tokens)
+                        else vfr_tokens)
+        midpoint_lat = (aerial_location['lat'] + vfr_location['lat']) / 2.0
+        midpoint_lng = (aerial_location['lng'] + vfr_location['lng']) / 2.0
+        dedupe_key = (f"heliport:{' '.join(short_tokens)}:"
+                      f'{midpoint_lat:.5f},{midpoint_lng:.5f}')
+        aerial['dedupe_key'] = dedupe_key
+        vfr['dedupe_key'] = dedupe_key
+        matches.append({
+            'dedupe_key': dedupe_key,
+            'distance_nm': round(distance, 6),
+            'aerial_site': {
+                'name': aerial.get('name'),
+                'row_id': aerial.get('row_id'),
+                'location': dict(aerial_location),
+                'vfr_id': aerial.get('vfr_id'),
+            },
+            'vfr_site': {
+                'name': vfr.get('name'),
+                'ident': vfr.get('ident'),
+                'location': dict(vfr_location),
+            },
+        })
+    return linked_aerial, linked_vfr, matches
 
 
 def write_aerial_sites_file(
