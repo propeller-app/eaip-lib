@@ -105,8 +105,13 @@ Commands:
 
 ## 6. Known defects / limits
 
-- Woodvale VFR row 546 `frequency '121'` and LAND'S END RMZ `(STM NDB)` arc fail to parse; export
-  exits 1 (L10). ABERDEEN CTA 3 parses on 2026-12-24.
+- Permanent failures (L10): Woodvale VFR row 546 prints NAV FREQ `121`, neither an unambiguous MHz
+  nor NAV kHz value, so its frequency stays null and stderr reports `frequency '121' is not an
+  unambiguous MHz or NAV kHz value`; cached ENR-5.5/2.2 print 121.005 and no EGOW AD 2 page is
+  cached. LAND'S END RMZ (EGHC) AD 2.17 arc centre prints `495451N 0061728W (STM NDB)`, so
+  `boundary` stays null, `boundary_text` is kept and `tmz_rmz_failures.json` stays 1 with
+  `unparsed fragment: 'thence clockwise ... (STM NDB) ...'`. Export exits 1 on both; no radius,
+  centre or frequency is guessed. ABERDEEN CTA 3 parses on 2026-12-24.
 - E5c/L2: compass-worded arcs raise `BoundaryError`; `airfield.py` still uses legacy lateral classes;
   `Line.end` reads `airspace.lateral_lines[self.index + 1]`, but `index` is the regex-type ordinal
   (Line=0/Arc=1/Parallel=2), not the segment position.

@@ -875,6 +875,27 @@ class TestVfrExport(unittest.TestCase):
         self.assertEqual(site['frequency_type'], None)
         self.assertEqual(failures, [])
 
+    def test_woodvale_row_546_nav_frequency_121_reason_is_pinned(self):
+        rows = fixture_csv_rows('vfr_db_sample.csv')
+        woodvale = list(rows[1])
+        woodvale[0] = 'Woodvale'
+        woodvale[6] = 'NAV'
+        woodvale[53] = '121'
+        sites, failures = vfr.parse_vfr_csv(
+            rows_to_csv([rows[0], woodvale]), '2026-10-29')
+        self.assertEqual(len(sites), 1)
+        self.assertEqual(sites[0]['frequency_published'], '121')
+        self.assertIsNone(sites[0]['frequency_mhz'])
+        self.assertIsNone(sites[0]['frequency_khz'])
+        self.assertIsNone(sites[0]['frequency_type'])
+        self.assertEqual(failures, [{
+            'row': 2,
+            'name': 'Woodvale',
+            'reason': (
+                "frequency '121' is not an unambiguous MHz or NAV kHz "
+                'value'),
+        }])
+
     def test_non_nav_frequency_type_follows_the_band(self):
         cases = [
             ('135.130', '135.130', 'radio'),
