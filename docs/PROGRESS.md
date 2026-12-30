@@ -420,3 +420,9 @@
 - Tests: invented tests added first (red 1 failure + 3 errors), targeted 59/59 OK; full suite 651/651 OK (588.017 s, run with `timeout 600` from the repo after a temp-cwd attempt hit the timeout in `test_vfr`).
 - Verify: cache-only `--date 2026-12-24` to `../trial-new/l10b-out` exits 1 (EGNT/EGSH FMC boundaries and Woodvale VFR); `tmz_rmz_failures.json` 0; vs `l10-out` only `tmz_rmz.json` (LAND'S END RMZ boundary None -> closed 67 points), `tmz_rmz_failures.json` (1 -> 0), and `obstacles-meta.json` `generated_at` changed; all other files byte-identical.
 - Issues: Woodvale VFR `121` remains the documented permanent failure; detail in `~/caa-map/trial-new/l10b.txt`, no network, no commit.
+
+## 2026-12-30 (L17d)
+- Done: `eaip/enr618.py` extracts the 0.5 pt solid PDF graticule (15 parallels 49-63N, 19 meridians -12..+6E, duplicate path deduped -> 271 intersections), fits Airy 1830 TM (`scale_pt_per_m=5.6660216326e-4`, `lon0=-1.98898018`, `x0=375.643330`, `y0=4048.73784`; RMS 0.230 pt < 0.3, max 1.210 pt), and `_point_to_latlon` uses inverse TM only; printed pairs are QC-only (median line error 0.052 NM, worst 3.374 NM; median label-bbox offset 13.276 NM).
+- Tests: invented graticule extraction/label/dedupe, TM round-trip/reference point, QC-only pairs and RMS > 0.3 pt failure tests written first in `tests/test_enr618.py`; targeted 32/32 OK; full suite 655/655 OK (474.888 s).
+- Output: `../trial-new/l17d-asr.json` from `../trial-new/enr6-18.pdf`: 20 regions, 223 segments, 18 connectors, 1 fir edge, 0 gaps; region polygon points moved median 0.124 NM / max 2.594 NM (labels median 0.297 / max 1.387 NM); detail in `../trial-new/l17d.txt` and patch `../trial-new/l17d.patch`.
+- Issues: no FIR snapping added; fitted projection parameters come from PDF graticule (not hard-coded); one QC label remains 3.374 NM from nearest line; no network, no commit.

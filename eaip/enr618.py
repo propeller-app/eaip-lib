@@ -2,8 +2,9 @@
 
 The chart is a PDF of the United Kingdom Altimeter Setting and Flight
 Information Regions.  All geometry comes from the PDF vector paths; the
-printed latitude/longitude labels are paired and used to fit a Lambert
-conformal conic projection.  There are no hand-entered coordinates.
+page graticule is fitted with an Airy 1830 Transverse Mercator projection.
+The printed latitude/longitude labels are kept for quality control only.
+There are no hand-entered coordinates.
 """
 
 import datetime
@@ -35,6 +36,15 @@ ENR6_URL = (
     'https://www.aurora.nats.co.uk/htmlAIP/Publications/{0}-AIRAC/'
     'html/eAIP/EG-ENR-6-en-GB.html')
 """URL format for the ENR 6 chart index page; ``{0}`` is the date."""
+
+AIRY_1830_A = 6377563.396
+"""Airy 1830 semi-major axis in metres."""
+AIRY_1830_E2 = 0.006670540
+"""Airy 1830 first eccentricity squared."""
+GRATICULE_RMS_LIMIT_PT = 0.3
+"""Maximum acceptable graticule-fit RMS in PDF page points."""
+LONDON_FIR_SOLID_PATH = 'C676.0'
+"""Solid chart path that is the true London FIR in the SE (not dashed C675)."""
 
 
 def parse_enr6_chart_url(html: typing.Union[str, bytes],
@@ -355,6 +365,176 @@ def _clean_points(points):
     return result
 
 
+def _has_dash_pattern(obj):
+    dash = obj.get('dash')
+    if not dash:
+        return False
+    if isinstance(dash, (list, tuple)) and dash and isinstance(
+            dash[0], (list, tuple)):
+        pattern = dash[0]
+    else:
+        pattern = dash
+    return bool(pattern)
+
+
+def _graticule_degree_labels(words):
+    """Read whole-degree latitude/longitude labels printed on the border."""
+    groups = []
+    for word in sorted(words or (),
+                       key=lambda item: (round(item['top'], 2), item['x0'])):
+        for group in groups:
+            if abs(group[0]['top'] - word['top']) <= 0.5:
+                group.append(word)
+                break
+        else:
+            groups.append([word])
+    lat_re = re.compile(r'^(\d{2})(\d{2})([NS])$')
+    lon_re = re.compile(r'^(\d{3})(\d{2})([EW])?$')
+    labels = []
+    for group in groups:
+        ordered = sorted(group, key=lambda item: item['x0'])
+        runs, current = [], [ordered[0]]
+        for word in ordered[1:]:
+            if word['x0'] - current[-1]['x1'] <= 6.0:
+                current.append(word)
+            else:
+                runs.append(current)
+                current = [word]
+        runs.append(current)
+        for run in runs:
+            text = ''.join(str(word.get('text', '')).strip()
+                           for word in run)
+            x0 = min(word['x0'] for word in run)
+            x1 = max(word['x1'] for word in run)
+            top = min(word['top'] for word in run)
+            bottom = max(word['bottom'] for word in run)
+            center_x = (x0 + x1) / 2
+            center_y = (top + bottom) / 2
+            match = lon_re.match(text)
+            if match:
+                value = int(match.group(1)) + int(match.group(2)) / 60
+                if match.group(3) == 'W':
+                    value = -value
+                labels.append({
+                    'kind': 'lon', 'value': value,
+                    'x': center_x, 'y': center_y, 'text': text,
+                })
+                continue
+            match = lat_re.match(text)
+            if match:
+                value = int(match.group(1)) + int(match.group(2)) / 60
+                if match.group(3) == 'S':
+                    value = -value
+                labels.append({
+                    'kind': 'lat', 'value': value,
+                    'x': center_x, 'y': center_y, 'text': text,
+                })
+    return labels
+
+
+def _dedupe_graticule_paths(records):
+    unique = []
+    seen = set()
+    for record in records:
+        coords = [(round(x, 6), round(y, 6))
+                  for x, y in record['line'].coords]
+        if len(coords) > 1 and coords[0] > coords[-1]:
+            coords = list(reversed(coords))
+        key = tuple(coords)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(record)
+    return unique
+
+
+def _assign_graticule_degrees(records, labels, kind):
+    if not records:
+        return []
+    if kind == 'lat':
+        ordered = sorted(records,
+                         key=lambda item: item['line'].centroid.y)
+        direction = -1  # north to south: latitude decreases by one degree
+    else:
+        ordered = sorted(records,
+                         key=lambda item: item['line'].centroid.x)
+        direction = 1  # west to east: longitude increases by one degree
+    if not labels:
+        raise ValueError(f'no printed {kind} graticule degree labels found')
+    points = [Point(item['x'], item['y']) for item in labels]
+    values = [item['value'] for item in labels]
+    best = None
+    for label_value in values:
+        for index in range(len(ordered)):
+            base = label_value - direction * index
+            count = 0
+            total = 0.0
+            for value, point in zip(values, points):
+                raw_index = (value - base) * direction
+                line_index = int(round(raw_index))
+                if (abs(raw_index - line_index) > 1e-6
+                        or not 0 <= line_index < len(ordered)):
+                    continue
+                count += 1
+                total += ordered[line_index]['line'].distance(point)
+            if count == 0:
+                continue
+            score = (count, -total)
+            if best is None or score > best[0]:
+                best = (score, base)
+    if best is None:
+        raise ValueError(f'cannot match printed {kind} graticule labels')
+    base = best[1]
+    for index, record in enumerate(ordered):
+        record[kind] = base + direction * index
+    return ordered
+
+
+def _extract_graticule(page, words):
+    """Extract the 0.5 pt solid graticule paths and label their degrees."""
+    parallels, meridians = [], []
+    for index, obj in enumerate(page.curves):
+        if not obj.get('stroke'):
+            continue
+        try:
+            linewidth = float(obj.get('linewidth'))
+        except (TypeError, ValueError):
+            continue
+        if abs(linewidth - 0.5) > 0.05 or _has_dash_pattern(obj):
+            continue
+        for sub_index, points in enumerate(_path_polylines(obj)):
+            points = _clean_points(points)
+            if len(points) < 2:
+                continue
+            line = LineString(points)
+            if line.length <= 1e-6:
+                continue
+            xs = [point[0] for point in points]
+            ys = [point[1] for point in points]
+            width = max(xs) - min(xs)
+            height = max(ys) - min(ys)
+            record = {
+                'name': f'C{index}.{sub_index}',
+                'line': line,
+                'points': points,
+            }
+            if width >= page.width * 0.5 and width > height:
+                parallels.append(record)
+            elif height >= page.height * 0.5 and height > width:
+                meridians.append(record)
+    parallels = _dedupe_graticule_paths(parallels)
+    meridians = _dedupe_graticule_paths(meridians)
+    labels = _graticule_degree_labels(words)
+    return {
+        'parallels': _assign_graticule_degrees(
+            parallels, [item for item in labels if item['kind'] == 'lat'],
+            'lat'),
+        'meridians': _assign_graticule_degrees(
+            meridians, [item for item in labels if item['kind'] == 'lon'],
+            'lon'),
+    }
+
+
 def extract_chart(pdf_path: typing.Union[str, pathlib.Path],
                   label_chars=None) -> dict:
     """Read labels, coordinate pairs and dashed path geometry from the PDF."""
@@ -416,6 +596,7 @@ def extract_chart(pdf_path: typing.Union[str, pathlib.Path],
         'fir': fir,
         'solid_polygons': solid_polygons,
         'solid_lines': solid_lines,
+        'graticule': _extract_graticule(page, words),
         'text': text,
         'words': words,
         'aero_info_date': parse_aero_info_date(text),
@@ -423,26 +604,107 @@ def extract_chart(pdf_path: typing.Union[str, pathlib.Path],
 
 
 # ---------------------------------------------------------------------------
-# Conic projection and fitting
+# Airy 1830 Transverse Mercator projection and graticule fitting
 # ---------------------------------------------------------------------------
 
-def forward_lcc(lat, lon, params):
-    n, scale, lon0, x0, y0 = params
+def _tm_forward_xy(lat, lon, lon0):
+    """Return ellipsoidal TM easting/northing in metres (no scale/offset)."""
     phi = math.radians(lat)
     lam = math.radians(lon)
-    radius = scale * (math.tan(math.pi / 4 - phi / 2) ** n)
-    theta = n * (lam - math.radians(lon0))
-    return x0 + radius * math.sin(theta), y0 + radius * math.cos(theta)
+    lam0 = math.radians(lon0)
+    a, e2 = AIRY_1830_A, AIRY_1830_E2
+    ep2 = e2 / (1 - e2)
+    sin_phi, cos_phi = math.sin(phi), math.cos(phi)
+    tan_phi = math.tan(phi)
+    radius = a / math.sqrt(1 - e2 * sin_phi * sin_phi)
+    t = tan_phi * tan_phi
+    c = ep2 * cos_phi * cos_phi
+    aa = cos_phi * (lam - lam0)
+    m = a * (
+        (1 - e2 / 4 - 3 * e2 ** 2 / 64 - 5 * e2 ** 3 / 256) * phi
+        - (3 * e2 / 8 + 3 * e2 ** 2 / 32 + 45 * e2 ** 3 / 1024)
+        * math.sin(2 * phi)
+        + (15 * e2 ** 2 / 256 + 45 * e2 ** 3 / 1024)
+        * math.sin(4 * phi)
+        - (35 * e2 ** 3 / 3072) * math.sin(6 * phi))
+    xe = radius * (
+        aa + (1 - t + c) * aa ** 3 / 6
+        + (5 - 18 * t + t * t + 72 * c - 58 * ep2) * aa ** 5 / 120)
+    yn = m + radius * tan_phi * (
+        aa * aa / 2
+        + (5 - t + 9 * c + 4 * c * c) * aa ** 4 / 24
+        + (61 - 58 * t + t * t + 600 * c - 330 * ep2) * aa ** 6 / 720)
+    return xe, yn
 
 
-def inverse_lcc(x, y, params):
-    n, scale, lon0, x0, y0 = params
-    dx, dy = x - x0, y - y0
-    radius = math.hypot(dx, dy)
-    lon = lon0 + math.degrees(math.atan2(dx, dy) / n)
-    lat = 90 - 2 * math.degrees(
-        math.atan((radius / scale) ** (1 / n)))
-    return lat, lon
+def _tm_inverse_xy(xe, yn, lon0):
+    """Invert ellipsoidal TM easting/northing (metres) to degrees."""
+    a, e2 = AIRY_1830_A, AIRY_1830_E2
+    ep2 = e2 / (1 - e2)
+    e1 = (1 - math.sqrt(1 - e2)) / (1 + math.sqrt(1 - e2))
+    mu = yn / (a * (1 - e2 / 4 - 3 * e2 ** 2 / 64
+                    - 5 * e2 ** 3 / 256))
+    phi1 = (
+        mu
+        + (3 * e1 / 2 - 27 * e1 ** 3 / 32) * math.sin(2 * mu)
+        + (21 * e1 ** 2 / 16 - 55 * e1 ** 4 / 32) * math.sin(4 * mu)
+        + (151 * e1 ** 3 / 96) * math.sin(6 * mu)
+        + (1097 * e1 ** 4 / 512) * math.sin(8 * mu))
+    sin1, cos1, tan1 = math.sin(phi1), math.cos(phi1), math.tan(phi1)
+    c1 = ep2 * cos1 * cos1
+    t1 = tan1 * tan1
+    radius = a / math.sqrt(1 - e2 * sin1 * sin1)
+    r1 = a * (1 - e2) / ((1 - e2 * sin1 * sin1) ** 1.5)
+    d = xe / radius
+    lat = phi1 - (radius * tan1 / r1) * (
+        d * d / 2
+        - (5 + 3 * t1 + 10 * c1 - 4 * c1 * c1 - 9 * ep2) * d ** 4 / 24
+        + (61 + 90 * t1 + 298 * c1 + 45 * t1 * t1 - 252 * ep2
+           - 3 * c1 * c1) * d ** 6 / 720)
+    lon = math.radians(lon0) + (
+        d - (1 + 2 * t1 + c1) * d ** 3 / 6
+        + (5 - 2 * c1 + 28 * t1 - 3 * c1 * c1 + 8 * ep2
+           + 24 * t1 * t1) * d ** 5 / 120) / cos1
+    lat_deg, lon_deg = math.degrees(lat), math.degrees(lon)
+    # Refine the series inverse so forward/inverse round-trips are exact.
+    for _ in range(3):
+        xe0, yn0 = _tm_forward_xy(lat_deg, lon_deg, lon0)
+        dx, dy = xe - xe0, yn - yn0
+        if abs(dx) + abs(dy) < 1e-8:
+            break
+        h = 1e-5
+        xe_lat, yn_lat = _tm_forward_xy(lat_deg + h, lon_deg, lon0)
+        xe_lon, yn_lon = _tm_forward_xy(lat_deg, lon_deg + h, lon0)
+        j11 = (xe_lat - xe0) / h
+        j12 = (xe_lon - xe0) / h
+        j21 = (yn_lat - yn0) / h
+        j22 = (yn_lon - yn0) / h
+        det = j11 * j22 - j12 * j21
+        if abs(det) < 1e-20:
+            break
+        lat_deg += (j22 * dx - j12 * dy) / det
+        lon_deg += (-j21 * dx + j11 * dy) / det
+    return lat_deg, lon_deg
+
+
+def forward_tm(lat, lon, params):
+    """Project lat/lon to page xy using Airy 1830 TM.
+
+    ``params`` is ``(scale_pt_per_m, central_meridian_deg, x0, y0)`` and
+    page y increases downwards: ``x = x0 + scale * xe`` and
+    ``y = y0 - scale * yn``.
+    """
+    scale, lon0, x0, y0 = params
+    xe, yn = _tm_forward_xy(lat, lon, lon0)
+    return x0 + scale * xe, y0 - scale * yn
+
+
+def inverse_tm(x, y, params):
+    """Inverse Airy 1830 TM from page xy to (lat, lon) degrees."""
+    scale, lon0, x0, y0 = params
+    xe = (x - x0) / scale
+    yn = (y0 - y) / scale
+    return _tm_inverse_xy(xe, yn, lon0)
 
 
 def _solve_linear(matrix, vector):
@@ -465,27 +727,39 @@ def _solve_linear(matrix, vector):
     return answer
 
 
-def _linear_lcc_fit(points, n, lon0):
-    matrix = [[0.0] * 3 for _ in range(3)]
-    vector = [0.0] * 3
-    for x, y, lat, lon in points:
-        phi = math.radians(lat)
-        lam = math.radians(lon)
-        t = math.tan(math.pi / 4 - phi / 2) ** n
-        theta = n * (lam - math.radians(lon0))
-        dx, dy = t * math.sin(theta), t * math.cos(theta)
-        for row, value in (((1, 0, dx), x), ((0, 1, dy), y)):
-            for i in range(3):
-                for j in range(3):
-                    matrix[i][j] += row[i] * row[j]
-                vector[i] += row[i] * value
-    x0, y0, scale = _solve_linear(matrix, vector)
-    if scale <= 0:
-        raise ValueError('conic fit produced non-positive scale')
-    return [n, scale, lon0, x0, y0]
+def _initial_tm_fit(intersections):
+    """Linear initial estimate of (scale, lon0, x0, y0)."""
+    lon0 = statistics.mean(lon for _, _, lat, lon in intersections)
+    raw = []
+    for x, y, lat, lon in intersections:
+        xe, yn = _tm_forward_xy(lat, lon, lon0)
+        raw.append((x, y, xe, yn))
+    count = len(raw)
+    mean_x = sum(item[0] for item in raw) / count
+    mean_y = sum(item[1] for item in raw) / count
+    mean_xe = sum(item[2] for item in raw) / count
+    mean_yn = sum(item[3] for item in raw) / count
+    numerator = sum(
+        (item[2] - mean_xe) * (item[0] - mean_x)
+        - (item[3] - mean_yn) * (item[1] - mean_y)
+        for item in raw)
+    denominator = sum(
+        (item[2] - mean_xe) ** 2 + (item[3] - mean_yn) ** 2
+        for item in raw)
+    if denominator <= 0:
+        raise ValueError('cannot initialise ENR 6-18 graticule TM fit')
+    scale = numerator / denominator
+    if scale <= 0 or not math.isfinite(scale):
+        raise ValueError('cannot initialise ENR 6-18 graticule TM fit')
+    return [
+        scale,
+        lon0,
+        mean_x - scale * mean_xe,
+        mean_y + scale * mean_yn,
+    ]
 
 
-def _levenberg_marquardt(residual, params, steps, iterations=60):
+def _levenberg_marquardt(residual, params, steps, iterations=100):
     params = list(params)
     damping = 1e-2
     res = residual(params)
@@ -496,10 +770,11 @@ def _levenberg_marquardt(residual, params, steps, iterations=60):
         vector = [0.0] * size
         columns = []
         for j in range(size):
+            step = steps[j] * max(1.0, abs(params[j]))
             trial = params[:]
-            trial[j] += steps[j]
+            trial[j] += step
             rj = residual(trial)
-            columns.append([(rj[i] - res[i]) / steps[j]
+            columns.append([(rj[i] - res[i]) / step
                             for i in range(len(res))])
         for j in range(size):
             for k in range(j, size):
@@ -516,16 +791,15 @@ def _levenberg_marquardt(residual, params, steps, iterations=60):
             damping *= 10
             continue
         trial = [params[j] + delta[j] for j in range(size)]
-        if trial[0] <= 0.1 or trial[1] <= 0 or not all(
-                math.isfinite(v) for v in trial):
+        if not all(math.isfinite(v) for v in trial):
             damping *= 10
             continue
         new_res = residual(trial)
         new_cost = sum(v * v for v in new_res)
         if new_cost < cost:
             params, res, cost = trial, new_res, new_cost
-            damping = max(damping / 3, 1e-12)
-            if max(abs(v) for v in delta) < 1e-10:
+            damping = max(damping / 3, 1e-15)
+            if max(abs(v) for v in delta) < 1e-12:
                 break
         else:
             damping *= 5
@@ -536,8 +810,8 @@ def _levenberg_marquardt(residual, params, steps, iterations=60):
 
 def _pixels_per_nm(params):
     lat, lon = 55.0, -2.0
-    x1, y1 = forward_lcc(lat, lon, params)
-    x2, y2 = forward_lcc(lat + 0.01, lon, params)
+    x1, y1 = forward_tm(lat, lon, params)
+    x2, y2 = forward_tm(lat + 0.01, lon, params)
     return math.hypot(x2 - x1, y2 - y1) / 0.6
 
 
@@ -552,77 +826,115 @@ def _nearest_on_lines(x, y, lines):
     return best
 
 
-def fit_projection(pairs, lines, vertices=None):
-    """Initial label-position fit, then robust refit against path vertices."""
-    if not pairs:
-        raise ValueError('no printed coordinate pairs found on ENR 6-18')
-    if not lines and not vertices:
-        raise ValueError('no chart boundaries found on ENR 6-18')
-    if vertices is None:
-        vertices = []
-        for line in lines or ():
-            coords = list(line.coords)
-            vertices.extend(coords)
-    if not vertices:
-        raise ValueError('no chart path vertices found on ENR 6-18')
-    mean_lat = statistics.mean(p['lat'] for p in pairs)
-    mean_lon = statistics.mean(p['lon'] for p in pairs)
-    points = [(p['x'], p['y'], p['lat'], p['lon']) for p in pairs]
-    params = _linear_lcc_fit(points, math.sin(math.radians(mean_lat)),
-                             mean_lon)
-
-    # Robust iterative-closest-point refit against path vertices.  Keep the
-    # best 80% of labels at each step so boundary annotations (rather than
-    # ASR turning points) cannot pull the projection.
-    for _ in range(30):
-        matches = []
-        for pair in pairs:
-            x, y = forward_lcc(pair['lat'], pair['lon'], params)
-            qx, qy = min(
-                vertices,
-                key=lambda q: (q[0] - x) ** 2 + (q[1] - y) ** 2)
-            distance = math.hypot(qx - x, qy - y)
-            matches.append((distance, pair, (qx, qy)))
-        matches.sort(key=lambda item: item[0])
-        keep = matches[:max(5, int(len(matches) * 0.8))]
-
-        def residual(trial):
-            values = []
-            for _, pair, (qx, qy) in keep:
-                x, y = forward_lcc(pair['lat'], pair['lon'], trial)
-                values.extend((x - qx, y - qy))
-            return values
-
-        old = params
-        params = _levenberg_marquardt(
-            residual, params, [1e-5, 1e-3, 1e-5, 1e-3, 1e-3])
-        if max(abs(a - b) for a, b in zip(old, params)) < 1e-9:
-            break
-
-    pixels_per_nm = _pixels_per_nm(params)
-    errors = []
-    for pair in pairs:
-        x, y = forward_lcc(pair['lat'], pair['lon'], params)
-        distance = min(
-            math.hypot(vx - x, vy - y) for vx, vy in vertices)
-        errors.append({
-            'lat_text': pair['lat_text'],
-            'lon_text': pair['lon_text'],
-            'error_nm': distance / pixels_per_nm,
-            'error_px': distance,
-        })
-    median_nm = statistics.median(e['error_nm'] for e in errors)
-    worst_nm = max(e['error_nm'] for e in errors)
-    if median_nm > 0.5:
+def fit_projection(graticule, pairs=None, lines=None):
+    """Fit Airy 1830 TM to PDF graticule intersections; labels are QC only."""
+    if not graticule:
+        raise ValueError('no ENR 6-18 graticule found in PDF')
+    parallels = list(graticule.get('parallels') or ())
+    meridians = list(graticule.get('meridians') or ())
+    if not parallels or not meridians:
+        raise ValueError('no ENR 6-18 graticule parallels/meridians found')
+    intersections = []
+    seen = set()
+    for parallel in parallels:
+        lat = float(parallel['lat'])
+        parallel_line = parallel['line']
+        for meridian in meridians:
+            lon = float(meridian['lon'])
+            geometry = parallel_line.intersection(meridian['line'])
+            if geometry.is_empty:
+                continue
+            if geometry.geom_type == 'Point':
+                points = [geometry]
+            elif geometry.geom_type == 'MultiPoint':
+                points = list(geometry.geoms)
+            elif geometry.geom_type == 'GeometryCollection':
+                points = [item for item in geometry.geoms
+                          if item.geom_type == 'Point']
+            else:
+                points = []
+            for point in points:
+                key = (round(point.x, 6), round(point.y, 6),
+                       round(lat, 6), round(lon, 6))
+                if key in seen:
+                    continue
+                seen.add(key)
+                intersections.append((point.x, point.y, lat, lon))
+    if len(intersections) < 4:
         raise ValueError(
-            f'ENR 6-18 fit failed: median error {median_nm:.3f} NM > 0.5 NM')
+            'ENR 6-18 graticule has too few intersections '
+            f'({len(intersections)}) to fit a projection')
+    params = _initial_tm_fit(intersections)
+
+    def residual(trial):
+        values = []
+        for x, y, lat, lon in intersections:
+            px, py = forward_tm(lat, lon, trial)
+            values.extend((px - x, py - y))
+        return values
+
+    params = _levenberg_marquardt(residual, params, [1e-6] * 4)
+    residuals = []
+    for x, y, lat, lon in intersections:
+        px, py = forward_tm(lat, lon, params)
+        residuals.append((px - x, py - y))
+    rms_pt = math.sqrt(
+        sum(dx * dx + dy * dy for dx, dy in residuals)
+        / len(residuals))
+    max_pt = max(math.hypot(dx, dy) for dx, dy in residuals)
+    if rms_pt > GRATICULE_RMS_LIMIT_PT:
+        raise ValueError(
+            'ENR 6-18 graticule fit failed: '
+            f'RMS {rms_pt:.3f} pt > {GRATICULE_RMS_LIMIT_PT:.3f} pt')
+    pixels_per_nm = _pixels_per_nm(params)
+
+    pair_list = list(pairs or ())
+    errors = []
+    if pair_list:
+        if not lines:
+            raise ValueError(
+                'no chart linework supplied for printed-coordinate QC')
+        for pair in pair_list:
+            x, y = forward_tm(pair['lat'], pair['lon'], params)
+            nearest = _nearest_on_lines(x, y, lines)
+            if nearest is None:
+                raise ValueError(
+                    'no chart linework supplied for printed-coordinate QC')
+            distance = nearest[0]
+            label_offset = math.hypot(pair['x'] - x, pair['y'] - y)
+            errors.append({
+                'lat_text': pair['lat_text'],
+                'lon_text': pair['lon_text'],
+                'error_nm': distance / pixels_per_nm,
+                'error_px': distance,
+                'label_offset_nm': label_offset / pixels_per_nm,
+                'label_offset_px': label_offset,
+            })
+    if errors:
+        median_nm = statistics.median(e['error_nm'] for e in errors)
+        worst_nm = max(e['error_nm'] for e in errors)
+        median_label_nm = statistics.median(
+            e['label_offset_nm'] for e in errors)
+        worst_label_nm = max(e['label_offset_nm'] for e in errors)
+    else:
+        median_nm = worst_nm = None
+        median_label_nm = worst_label_nm = None
     return {
-        'params': params,
+        'params': tuple(params),
         'pixels_per_nm': pixels_per_nm,
-        'pairs_paired': len(pairs),
+        'graticule_parallels': len(parallels),
+        'graticule_meridians': len(meridians),
+        'graticule_intersections': len(intersections),
+        'graticule_rms_pt': rms_pt,
+        'graticule_max_pt': max_pt,
+        'graticule_rms_nm': rms_pt / pixels_per_nm,
+        'graticule_max_nm': max_pt / pixels_per_nm,
+        'pairs_paired': len(pair_list),
         'pairs_matched': sum(e['error_nm'] <= 1.0 for e in errors),
         'median_error_nm': median_nm,
         'worst_error_nm': worst_nm,
+        'median_label_offset_nm': median_label_nm,
+        'worst_label_offset_nm': worst_label_nm,
         'errors': errors,
         'outliers': [e for e in errors if e['error_nm'] > 1.0],
     }
@@ -1128,12 +1440,9 @@ def _gap_to_latlon(gap, fit, printed):
     return result
 
 
-def _point_to_latlon(x, y, fit, printed):
-    for pair in printed:
-        px, py = forward_lcc(pair['lat'], pair['lon'], fit['params'])
-        if math.hypot(px - x, py - y) <= 0.75:
-            return [pair['lat'], pair['lon']]
-    lat, lon = inverse_lcc(x, y, fit['params'])
+def _point_to_latlon(x, y, fit, printed=None):
+    """Inverse TM only; printed labels are never used to place geometry."""
+    lat, lon = inverse_tm(x, y, fit['params'])
     return [lat, lon]
 
 
@@ -1189,7 +1498,7 @@ def classify_outliers(fit, chart, pairing_audit=None) -> typing.List[dict]:
                  if item.get('lat_text') == lat_text), None)
         if pair is None:
             continue
-        x, y = forward_lcc(pair['lat'], pair['lon'], fit['params'])
+        x, y = forward_tm(pair['lat'], pair['lon'], fit['params'])
         point = Point(x, y)
         dotted = _nearest_item(point, chart.get('dotted'))
         fir = _nearest_item(point, chart.get('fir'))
@@ -1234,10 +1543,12 @@ def export_asr_chart(pdf_path, out_path=None,
     except Exception as exc:
         raise ValueError(
             f'cannot parse ENR 6-18 PDF {pdf_path}: {exc}') from exc
-    lines = [item['line'] for item in chart['dotted'] + chart['fir']]
-    vertices = [point for item in chart['dotted'] + chart['fir']
-                for point in item['points']]
-    fit = fit_projection(chart['pairs'], lines, vertices=vertices)
+    qc_lines = [item['line'] for item in chart['dotted'] + chart['fir']]
+    for item in chart.get('solid_lines', ()):
+        if item.get('name') == LONDON_FIR_SOLID_PATH:
+            qc_lines.append(item['line'])
+    fit = fit_projection(
+        chart.get('graticule'), chart.get('pairs', ()), lines=qc_lines)
     if not chart['dotted']:
         raise ValueError('ENR 6-18 has no dotted ASR paths')
 
@@ -1365,17 +1676,28 @@ def export_asr_chart(pdf_path, out_path=None,
         'gaps': gaps_out,
         'outliers_over_3nm': outliers_over_3nm,
         'fit': {
-            'model': 'lambert_conformal_conic',
-            'cone_constant': fit['params'][0],
-            'scale': fit['params'][1],
-            'central_meridian': fit['params'][2],
-            'x0': fit['params'][3],
-            'y0': fit['params'][4],
+            'model': 'airy_1830_transverse_mercator',
+            'ellipsoid': 'Airy 1830',
+            'a': AIRY_1830_A,
+            'e2': AIRY_1830_E2,
+            'scale_pt_per_m': fit['params'][0],
+            'central_meridian': fit['params'][1],
+            'x0': fit['params'][2],
+            'y0': fit['params'][3],
             'pixels_per_nm': fit['pixels_per_nm'],
+            'graticule_parallels': fit['graticule_parallels'],
+            'graticule_meridians': fit['graticule_meridians'],
+            'graticule_intersections': fit['graticule_intersections'],
+            'graticule_rms_pt': fit['graticule_rms_pt'],
+            'graticule_max_pt': fit['graticule_max_pt'],
+            'graticule_rms_nm': fit['graticule_rms_nm'],
+            'graticule_max_nm': fit['graticule_max_nm'],
             'pairs_paired': fit['pairs_paired'],
             'pairs_matched': fit['pairs_matched'],
             'median_error_nm': fit['median_error_nm'],
             'worst_error_nm': fit['worst_error_nm'],
+            'median_label_offset_nm': fit['median_label_offset_nm'],
+            'worst_label_offset_nm': fit['worst_label_offset_nm'],
             'outliers': outliers_out,
             'outliers_over_3nm': outliers_over_3nm,
             'coordinate_pairing': pairing_audit,

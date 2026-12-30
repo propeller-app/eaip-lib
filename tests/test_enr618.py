@@ -94,14 +94,89 @@ class CoordinateTests(unittest.TestCase):
             ['0042722W', '0010922W'])
 
 
+def _synthetic_graticule(params, lats=(50.0, 51.0, 52.0, 53.0, 54.0),
+                         lons=(-6.0, -5.0, -4.0, -3.0, -2.0, -1.0, 0.0),
+                         steps=120, y_shift=None):
+    """Build invented parallels and meridians from a known TM model."""
+    parallels = []
+    for lat_index, lat in enumerate(lats):
+        points = []
+        for index in range(steps + 1):
+            lon = lons[0] + (lons[-1] - lons[0]) * index / steps
+            x, y = enr618.forward_tm(lat, lon, params)
+            if y_shift is not None and lat_index == y_shift[0]:
+                y += y_shift[1]
+            points.append((x, y))
+        parallels.append({'lat': lat, 'line': LineString(points)})
+    meridians = []
+    for lon in lons:
+        points = []
+        for index in range(steps + 1):
+            lat = lats[0] + (lats[-1] - lats[0]) * index / steps
+            points.append(enr618.forward_tm(lat, lon, params))
+        meridians.append({'lon': lon, 'line': LineString(points)})
+    return {'parallels': parallels, 'meridians': meridians}
+
+
 class ProjectionTests(unittest.TestCase):
-    def test_conic_projection_round_trip(self):
-        params = (0.84, 6500.0, -2.0, 380.0, -1900.0)
-        lat, lon = 55.5, -3.2
-        x, y = enr618.forward_lcc(lat, lon, params)
-        back = enr618.inverse_lcc(x, y, params)
-        self.assertAlmostEqual(back[0], lat, places=6)
-        self.assertAlmostEqual(back[1], lon, places=6)
+    # Parameters from the L17c independent PDF graticule audit, used only to
+    # check the forward/inverse convention against a known page point.
+    REFERENCE_PARAMS = (5.66602163e-4, -1.98898018, 375.643330,
+                        4048.73784)
+
+    def test_transverse_mercator_projection_round_trip(self):
+        params = (5.8e-4, -2.3, 320.0, 3900.0)
+        for lat, lon in ((55.5, -3.2), (60.0, 1.5), (50.0, -8.0)):
+            x, y = enr618.forward_tm(lat, lon, params)
+            back = enr618.inverse_tm(x, y, params)
+            self.assertAlmostEqual(back[0], lat, places=7)
+            self.assertAlmostEqual(back[1], lon, places=7)
+
+    def test_reference_tm_point_and_pixels_per_nm(self):
+        x, y = enr618.forward_tm(55.0, -2.0, self.REFERENCE_PARAMS)
+        self.assertAlmostEqual(x, 375.243799, places=5)
+        self.assertAlmostEqual(y, 594.293388, places=5)
+        self.assertAlmostEqual(
+            enr618._pixels_per_nm(self.REFERENCE_PARAMS),
+            1.0511754376786198, places=10)
+
+    def test_graticule_extraction_assigns_degree_labels_and_dedupes(self):
+        class FakePage:
+            width = 400.0
+            height = 400.0
+            curves = [
+                {'pts': [(0, 50), (400, 50)], 'linewidth': 0.5,
+                 'stroke': True, 'dash': ([], 0)},
+                {'pts': [(0, 350), (400, 350)], 'linewidth': 0.5,
+                 'stroke': True, 'dash': ([], 0)},
+                {'pts': [(100, 0), (100, 400)], 'linewidth': 0.5,
+                 'stroke': True, 'dash': ([], 0)},
+                {'pts': [(200, 0), (200, 400)], 'linewidth': 0.5,
+                 'stroke': True, 'dash': ([], 0)},
+                {'pts': [(300, 0), (300, 400)], 'linewidth': 0.5,
+                 'stroke': True, 'dash': ([], 0)},
+                # Duplicate meridian and a short non-graticule curve.
+                {'pts': [(300, 0), (300, 400)], 'linewidth': 0.5,
+                 'stroke': True, 'dash': ([], 0)},
+                {'pts': [(10, 10), (20, 20)], 'linewidth': 0.5,
+                 'stroke': True, 'dash': ([], 0)},
+            ]
+        words = [
+            {'text': '5200N', 'x0': 2, 'x1': 20, 'top': 45, 'bottom': 50},
+            {'text': '5100N', 'x0': 2, 'x1': 20, 'top': 345, 'bottom': 350},
+            {'text': '00200W', 'x0': 92, 'x1': 110,
+             'top': 5, 'bottom': 10},
+            {'text': '00100W', 'x0': 192, 'x1': 210,
+             'top': 5, 'bottom': 10},
+            {'text': '00000', 'x0': 292, 'x1': 310, 'top': 5,
+             'bottom': 10},
+        ]
+        result = enr618._extract_graticule(FakePage(), words)
+        self.assertEqual(
+            [item['lat'] for item in result['parallels']], [52.0, 51.0])
+        self.assertEqual(
+            [item['lon'] for item in result['meridians']],
+            [-2.0, -1.0, 0.0])
 
 
 class TopologyTests(unittest.TestCase):
@@ -240,50 +315,70 @@ class TopologyTests(unittest.TestCase):
 
 
 class ProjectionFailureTests(unittest.TestCase):
-    def test_fit_fails_loudly_when_median_error_exceeds_half_nm(self):
-        params = (0.84, 6500.0, -2.0, 380.0, -1900.0)
-        pairs, lines = [], []
-        for index in range(10):
-            lat = 51 + (index % 5) * 2
-            lon = -6 + (index // 5) * 4
-            x, y = enr618.forward_lcc(lat, lon, params)
-            offset = 0 if index % 2 == 0 else 100
-            pairs.append({'lat': lat, 'lon': lon,
-                          'lat_text': f'{lat}', 'lon_text': f'{lon}',
-                          'x': x, 'y': y})
-            lines.append(LineString([(x + offset, y),
-                                     (x + offset + 0.01, y)]))
-        with self.assertRaisesRegex(ValueError, 'median error'):
-            enr618.fit_projection(pairs, lines)
+    def test_graticule_fit_recovers_tm_parameters(self):
+        params = (5.8e-4, -2.3, 320.0, 3900.0)
+        graticule = _synthetic_graticule(params)
+        fit = enr618.fit_projection(graticule)
+        self.assertEqual(fit['graticule_intersections'], 35)
+        for fitted, expected in zip(fit['params'], params):
+            self.assertAlmostEqual(fitted, expected, places=6)
+        self.assertLess(fit['graticule_rms_pt'], 0.001)
 
-    def test_printed_coordinate_used_when_matched_else_inverse(self):
-        params = (0.84, 6500.0, -2.0, 380.0, -1900.0)
+    def test_printed_pairs_are_qc_only_not_fit_target(self):
+        params = (5.8e-4, -2.3, 320.0, 3900.0)
+        graticule = _synthetic_graticule(params)
+        fit_without = enr618.fit_projection(graticule)
+        bad_pairs = [{
+            'lat': 10.0, 'lon': 40.0,
+            'lat_text': '100000N', 'lon_text': '0400000E',
+            'x': 1.0, 'y': 1.0,
+        }]
+        fit_with = enr618.fit_projection(
+            graticule, pairs=bad_pairs,
+            lines=[LineString([(0.0, 0.0), (1.0, 0.0)])])
+        self.assertEqual(fit_with['params'], fit_without['params'])
+        self.assertEqual(fit_with['graticule_rms_pt'],
+                         fit_without['graticule_rms_pt'])
+        self.assertGreater(fit_with['median_error_nm'], 10.0)
+
+    def test_graticule_fit_fails_loudly_when_rms_exceeds_threshold(self):
+        params = (5.8e-4, -2.3, 320.0, 3900.0)
+        graticule = _synthetic_graticule(params, y_shift=(2, 5.0))
+        with self.assertRaisesRegex(ValueError,
+                                    r'graticule fit failed.*RMS'):
+            enr618.fit_projection(graticule)
+
+    def test_point_to_latlon_uses_inverse_only(self):
+        params = (5.66602163e-4, -1.98898018, 375.643330,
+                  4048.73784)
         lat, lon = 54.0, -3.0
-        x, y = enr618.forward_lcc(lat, lon, params)
+        x, y = enr618.forward_tm(lat, lon, params)
         fit = {'params': params}
-        printed = [{'lat': 53.0, 'lon': -2.0},
-                   {'lat': 54.123456, 'lon': -3.654321}]
-        # Move the second printed point onto (x, y) so it matches the vertex.
-        px, py = enr618.forward_lcc(
-            printed[1]['lat'], printed[1]['lon'], params)
-        x += px - x
-        y += py - y
-        matched = enr618._point_to_latlon(x, y, fit, printed)
-        self.assertEqual(matched, [printed[1]['lat'], printed[1]['lon']])
-        other = enr618._point_to_latlon(
-            x + 50.0, y + 50.0, fit, printed)
-        back = enr618.inverse_lcc(x + 50.0, y + 50.0, params)
-        self.assertAlmostEqual(other[0], back[0], places=6)
-        self.assertAlmostEqual(other[1], back[1], places=6)
+        printed = [{'lat': lat, 'lon': lon}]
+        got = enr618._point_to_latlon(x, y, fit, printed)
+        self.assertAlmostEqual(got[0], lat, places=7)
+        self.assertAlmostEqual(got[1], lon, places=7)
+        moved = enr618._point_to_latlon(x + 2.0, y, fit, printed)
+        back = enr618.inverse_tm(x + 2.0, y, params)
+        self.assertAlmostEqual(moved[0], back[0], places=7)
+        self.assertAlmostEqual(moved[1], back[1], places=7)
+        self.assertNotEqual(moved, [lat, lon])
 
 
 class ExportFailureTests(unittest.TestCase):
     def _fake_fit(self):
         return {
-            'params': (0.85, 6500.0, -2.0, 380.0, -1900.0),
+            'params': (5.66602163e-4, -1.98898018, 375.643330,
+                       4048.73784),
             'pixels_per_nm': 1.05,
-            'pairs_paired': 73, 'pairs_matched': 52,
-            'median_error_nm': 0.3, 'worst_error_nm': 1.0,
+            'graticule_parallels': 15, 'graticule_meridians': 19,
+            'graticule_intersections': 271,
+            'graticule_rms_pt': 0.23, 'graticule_max_pt': 1.21,
+            'graticule_rms_nm': 0.22, 'graticule_max_nm': 1.15,
+            'pairs_paired': 73, 'pairs_matched': 63,
+            'median_error_nm': 0.052, 'worst_error_nm': 3.374,
+            'median_label_offset_nm': 13.28,
+            'worst_label_offset_nm': 18.91,
             'errors': [], 'outliers': [],
         }
 
@@ -438,25 +533,26 @@ class ExportFailureTests(unittest.TestCase):
 
 class OutlierClassificationTests(unittest.TestCase):
     def test_outliers_over_three_nm_are_classified(self):
-        params = (0.84, 6500.0, -2.0, 380.0, -1900.0)
-
-        def pair_at(x, y, lat_text, lon_text):
-            lat, lon = enr618.inverse_lcc(x, y, params)
-            return {'lat': lat, 'lon': lon, 'lat_text': lat_text,
-                    'lon_text': lon_text, 'x': 0.0, 'y': 0.0}
-
+        params = (5.66602163e-4, -1.98898018, 375.643330,
+                  4048.73784)
+        p1 = enr618.forward_tm(54.0, -2.0, params)
+        p2 = enr618.forward_tm(53.0, -1.0, params)
         pairs = [
-            pair_at(100, 100, '540000N', '0020000W'),
-            pair_at(200, 200, '530000N', '0010000W'),
+            {'lat': 54.0, 'lon': -2.0, 'lat_text': '540000N',
+             'lon_text': '0020000W', 'x': 0.0, 'y': 0.0},
+            {'lat': 53.0, 'lon': -1.0, 'lat_text': '530000N',
+             'lon_text': '0010000W', 'x': 0.0, 'y': 0.0},
         ]
         chart = {
             'pairs': pairs,
             'dotted': [{'name': 'D1', 'line': LineString(
-                [(50, 50), (350, 50)])}],
+                [(p1[0] - 100, p1[1] - 100),
+                 (p1[0] + 100, p1[1] - 100)])}],
             'fir': [{'name': 'F1', 'line': LineString(
-                [(90, 100), (110, 100)])}],
+                [(p1[0] - 10, p1[1]), (p1[0] + 10, p1[1])])}],
             'solid_lines': [{'name': 'C1', 'line': LineString(
-                [(90, 100.5), (110, 100.5)])}],
+                [(p1[0] - 10, p1[1] + 0.5),
+                 (p1[0] + 10, p1[1] + 0.5)])}],
         }
         fit = {
             'params': params,
