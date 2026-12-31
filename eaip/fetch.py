@@ -22,6 +22,7 @@ import time
 import typing
 import urllib.error
 import urllib.request
+from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
@@ -74,6 +75,9 @@ USER_AGENT = 'eaip-lib/0.0.1 (+https://github.com/propeller-app/eaip-lib)'
 
 HTTP_TIMEOUT = 60.0
 """Default per-request timeout, in seconds."""
+
+PUBLICATIONS_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/'
+"""Publication index URL on the eAIP host.  Returns HTTP 404 as observed 2026-12-31."""
 
 MAX_CONSECUTIVE_FAILURES = 5
 """Abort after this many consecutive failed live requests."""
@@ -327,6 +331,255 @@ def read_cached_page(
     except OSError:
         return None
     return content if looks_like_page(page, content) else None
+
+
+class PublicationListingError(RuntimeError):
+    """Raised when the eAIP publication listing cannot be fetched or parsed."""
+
+
+_MONTHS = {
+    'jan': 1, 'january': 1, 'feb': 2, 'february': 2,
+    'mar': 3, 'march': 3, 'apr': 4, 'april': 4,
+    'may': 5, 'jun': 6, 'june': 6, 'jul': 7, 'july': 7,
+    'aug': 8, 'august': 8, 'sep': 9, 'sept': 9, 'september': 9,
+    'oct': 10, 'october': 10, 'nov': 11, 'november': 11,
+    'dec': 12, 'december': 12,
+}
+_ISO_DATE = re.compile(r'(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)')
+_PRINTED_DATE = re.compile(
+    r'(?<!\d)(\d{1,2})\s+([A-Za-z]{3,9})\.?(?:\s+|\s*,\s*)(\d{4})(?!\d)')
+
+
+def _valid_date(year: str, month: str, day: str) -> typing.Optional[str]:
+    try:
+        day_value = datetime.date(int(year), int(month), int(day))
+    except ValueError:
+        return None
+    return day_value.isoformat()
+
+
+def _dates_in_text(text: str) -> typing.List[str]:
+    dates = []
+    for match in _ISO_DATE.finditer(text or ''):
+        value = _valid_date(match.group(1), match.group(2), match.group(3))
+        if value:
+            dates.append(value)
+    for match in _PRINTED_DATE.finditer(text or ''):
+        month = _MONTHS.get(match.group(2).lower())
+        if month is None:
+            continue
+        value = _valid_date(match.group(3), str(month), match.group(1))
+        if value:
+            dates.append(value)
+    return dates
+
+
+def parse_published_dates(
+        html: typing.Union[str, bytes],
+        source_url: str = PUBLICATIONS_URL) -> typing.List[dict]:
+    """
+    Parse effective dates listed in an eAIP publication page.
+
+    Only dates present in the listing are returned; no AIRAC arithmetic is
+    used. Dates are read from list/table/option rows and links whose text
+    itself contains a date, in ``YYYY-MM-DD`` or ``DD MON YYYY`` form.
+
+    :param html: Listing page HTML as text or bytes.
+    :param source_url: Listing page URL stored on each entry.
+    :return: Entries sorted newest first, each with ``date`` (ISO
+        ``YYYY-MM-DD``), ``source_url`` and ``listed_url`` (link or ``None``).
+    """
+    if not html:
+        return []
+    soup = BeautifulSoup(html, 'html.parser')
+    found = {}
+
+    def add(date_str: str, link_url: typing.Optional[str]) -> None:
+        entry = found.get(date_str)
+        if entry is None:
+            found[date_str] = {
+                'date': date_str,
+                'source_url': source_url,
+                'listed_url': link_url,
+            }
+        elif entry['listed_url'] is None and link_url:
+            entry['listed_url'] = link_url
+
+    containers = list(soup.find_all(['tr', 'li', 'option', 'dt', 'dd']))
+    for tag in soup.find_all(True):
+        ident = ' '.join([
+            str(tag.get('id') or ''),
+            ' '.join(tag.get('class') or []),
+        ]).lower()
+        if any(word in ident for word in (
+                'publication', 'issue', 'archive', 'effective', 'date',
+                'listing', 'release')):
+            if tag not in containers:
+                containers.append(tag)
+    for tag in containers:
+        text = tag.get_text(' ', strip=True)
+        dates = _dates_in_text(text)
+        if not dates:
+            continue
+        links = tag.find_all('a', href=True)
+        for date_str in dates:
+            link_url = None
+            for link in links:
+                href = link.get('href') or ''
+                if date_str in href or date_str in link.get_text(' ', strip=True):
+                    link_url = href
+                    break
+            add(date_str, link_url)
+
+    for link in soup.find_all('a', href=True):
+        text = link.get_text(' ', strip=True)
+        if not _dates_in_text(text):
+            continue
+        href = link.get('href') or ''
+        for date_str in _dates_in_text(text):
+            add(date_str, href)
+
+    return sorted(found.values(), key=lambda entry: entry['date'], reverse=True)
+
+
+def classify_published_dates(
+        entries: typing.Iterable[dict],
+        today: typing.Union[datetime.date, datetime.datetime, None] = None
+) -> typing.List[dict]:
+    """
+    Add a ``status`` (``current``/``future``/``past``) to listed entries.
+
+    ``current`` is the latest listed date on or before ``today``; earlier
+    dates are ``past`` and later dates are ``future``. If every listed date
+    is in the future, all are ``future``. No unlisted date is synthesised.
+    """
+    if today is None:
+        today = datetime.date.today()
+    if isinstance(today, datetime.datetime):
+        today = today.date()
+    items = [dict(entry) for entry in entries]
+    dated = []
+    for item in items:
+        try:
+            day = datetime.date.fromisoformat(item['date'])
+        except (KeyError, TypeError, ValueError):
+            continue
+        dated.append((item, day))
+    eligible = [day for _, day in dated if day <= today]
+    current_day = max(eligible) if eligible else None
+    for item, day in dated:
+        if current_day is not None and day == current_day:
+            item['status'] = 'current'
+        elif day > today:
+            item['status'] = 'future'
+        else:
+            item['status'] = 'past'
+    return [item for item in items if 'status' in item]
+
+
+def _count_cached_pages(cache_root, date_text: str) -> int:
+    directory = pathlib.Path(cache_root) / date_text
+    try:
+        children = list(directory.iterdir())
+    except OSError:
+        return 0
+    return sum(1 for child in children
+               if child.is_file() and child.name.startswith('EG-')
+               and not child.name.endswith('.part'))
+
+
+def _publication_url_check(
+        date_text: str,
+        listed_url: typing.Optional[str],
+        source_url: str) -> typing.Tuple[typing.Optional[str], bool, typing.Optional[str]]:
+    try:
+        menu_url = page_url('menu', date_text)
+        for page in ('ENR-1.6', 'ENR-2.1', 'ENR-5.6'):
+            page_url(page, date_text)
+        page_url('AD-2.EGKK', date_text)
+    except (TypeError, ValueError) as exc:
+        return None, False, f'--date {date_text} would not work: {exc}'
+    expected = (
+        f'https://www.aurora.nats.co.uk/htmlAIP/Publications/'
+        f'{date_text}-AIRAC/')
+    if not menu_url.startswith(expected):
+        return (menu_url, False,
+                f'--date URL {menu_url!r} does not match {expected!r}')
+    if listed_url:
+        resolved = urljoin(source_url, listed_url)
+        if not resolved.startswith(expected):
+            return (menu_url, False,
+                    f'listed URL {resolved!r} does not match the --date '
+                    f'publication URL pattern {expected!r}')
+    return menu_url, True, None
+
+
+def list_published_dates(
+        cache_root: typing.Union[str, pathlib.Path, None] = None,
+        today: typing.Union[datetime.date, datetime.datetime, None] = None,
+        listing_url: str = PUBLICATIONS_URL,
+        opener: typing.Callable[..., typing.Any] = None,
+        timeout: float = HTTP_TIMEOUT) -> typing.List[dict]:
+    """
+    Fetch and parse the eAIP publication listing, then annotate each date.
+
+    Each returned entry has ``date``, ``status``, ``cached``, ``source_url``,
+    ``publication_url``, ``url_pattern_ok`` and, when the check fails,
+    ``url_pattern_error``. Raises :class:`PublicationListingError` on fetch or
+    parse failure.
+    """
+    opener = opener if opener is not None else _default_opener
+    try:
+        response = opener(listing_url, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        _close(exc)
+        raise PublicationListingError(
+            f'could not fetch eAIP publication listing {listing_url}: '
+            f'HTTP {status}') from None
+    except Exception as exc:
+        raise PublicationListingError(
+            f'could not fetch eAIP publication listing {listing_url}: '
+            f'{str(exc) or type(exc).__name__}') from None
+    try:
+        status = _status_of(response)
+        if status != 200:
+            raise PublicationListingError(
+                f'could not fetch eAIP publication listing {listing_url}: '
+                f'HTTP {status}')
+        try:
+            body = response.read()
+        except Exception as exc:
+            raise PublicationListingError(
+                f'could not read eAIP publication listing {listing_url}: '
+                f'{str(exc) or type(exc).__name__}') from None
+    finally:
+        _close(response)
+
+    entries = parse_published_dates(body, source_url=listing_url)
+    if not entries:
+        raise PublicationListingError(
+            f'no usable publication dates found in eAIP publication listing '
+            f'{listing_url}')
+    entries = classify_published_dates(entries, today=today)
+    root = pathlib.Path(cache_root) if cache_root is not None else default_cache_root()
+
+    result = []
+    for entry in entries:
+        menu_url, ok, error = _publication_url_check(
+            entry['date'], entry.get('listed_url'), listing_url)
+        item = {
+            'date': entry['date'],
+            'status': entry['status'],
+            'cached': _count_cached_pages(root, entry['date']) > 0,
+            'source_url': listing_url,
+            'publication_url': menu_url,
+            'url_pattern_ok': ok,
+        }
+        if error:
+            item['url_pattern_error'] = error
+        result.append(item)
+    return result
 
 
 def _default_opener(url: str, timeout: float = HTTP_TIMEOUT):

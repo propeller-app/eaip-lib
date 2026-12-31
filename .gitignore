@@ -48,6 +48,8 @@ tests/fixtures/*.html
 # Hand-made discovery fixtures, no NATS content: keep these two in git.
 !tests/fixtures/vfr_resources.html
 !tests/fixtures/vfr_datasets.html
+# L19 publication-date fixtures (invented and trimmed fetched pages).
+!tests/fixtures/eaip-*.html
 htmlcov/
 .tox/
 .nox/

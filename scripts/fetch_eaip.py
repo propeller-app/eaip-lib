@@ -16,6 +16,7 @@ arguments.
 """
 
 import argparse
+import json
 import pathlib
 import sys
 import time
@@ -53,6 +54,8 @@ def _parse_args(argv):
                         help='ignore valid cache hits and re-download')
     parser.add_argument('--dry-run', action='store_true',
                         help='print the plan without requesting or writing')
+    parser.add_argument('--list-dates', action='store_true',
+                        help='print published eAIP dates as JSON and exit')
     parser.add_argument('--cache-root', metavar='DIR',
                         help='cache root (default: the repo-local cache)')
     args = parser.parse_args(argv)
@@ -248,14 +251,24 @@ def main(argv=None, opener=None, sleep=None):
         print('error: --limit must not be negative', file=sys.stderr)
         return 2
 
+    root = (pathlib.Path(args.cache_root) if args.cache_root is not None
+            else fetch.default_cache_root())
+    if args.list_dates:
+        try:
+            entries = fetch.list_published_dates(
+                cache_root=root, opener=args.opener)
+        except fetch.PublicationListingError as exc:
+            print(f'error: {exc}', file=sys.stderr)
+            return 2
+        print(json.dumps(entries, indent=2))
+        return 0
+
     try:
         date = fetch.resolve_date(args.date)
     except (TypeError, ValueError) as exc:
         print(f'error: {exc}', file=sys.stderr)
         return 2
 
-    root = (pathlib.Path(args.cache_root) if args.cache_root is not None
-            else fetch.default_cache_root())
     args.wanted_ad2 = args.pages in ('ad2', 'all')
     args.wanted_enr = args.pages in ('enr', 'all')
     args.menu_needed = args.wanted_ad2 and not args.icaos
