@@ -106,6 +106,37 @@ class TestPublicationListingParser(unittest.TestCase):
                                                 source_url=fetch.PUBLICATIONS_URL),
                     [])
 
+    def test_parses_published_dates_from_nats_listing_links_only(self):
+        self.assertEqual(
+            fetch.PUBLICATIONS_URL,
+            'https://nats-uk.ead-it.com/cms-nats/opencms/en/'
+            'Publications/AIP/')
+        entries = fetch.parse_published_dates(
+            fixture('eaip-publications-listing-trimmed.html'))
+        self.assertEqual(
+            [entry['date'] for entry in entries],
+            ['2027-02-18', '2027-01-21', '2026-12-24'])
+        for entry in entries:
+            self.assertEqual(entry['source_url'], fetch.PUBLICATIONS_URL)
+            self.assertIn(
+                f'/{entry["date"]}-AIRAC/html/index-en-GB.html',
+                entry['listed_url'])
+        # The schedule link is not an eAIP publication and adds no dates.
+        self.assertNotIn('2027-03-18', [entry['date'] for entry in entries])
+
+    def test_scheduled_text_dates_are_not_added_when_publication_links_exist(self):
+        html = (
+            b'<html><body>'
+            b'<a href="/cms-nats/opencms/en/Publications/publication-schedule/">'
+            b'Publication Schedule</a>'
+            b'<table><tr><td>18 MARCH 2027</td><td>scheduled, not published</td></tr>'
+            b'<tr><td>2027-04-15</td><td>scheduled, not published</td></tr></table>'
+            b'<a href="https://www.aurora.nats.co.uk/htmlAIP/Publications/'
+            b'2026-12-24-AIRAC/html/index-en-GB.html">Online Version</a>'
+            b'</body></html>')
+        entries = fetch.parse_published_dates(html)
+        self.assertEqual([entry['date'] for entry in entries], ['2026-12-24'])
+
     def test_status_marks_latest_listed_date_on_or_before_today_current(self):
         entries = fetch.parse_published_dates(
             fixture('eaip-publication-dates-invented.html'),
@@ -146,6 +177,26 @@ class TestListPublishedDates(unittest.TestCase):
         self.assertTrue(cached['2026-11-26'])
         self.assertFalse(cached['2026-12-24'])
         self.assertFalse(cached['2026-10-29'])
+
+    def test_lists_only_published_links_from_single_nats_listing_request(self):
+        with TemporaryCache() as root:
+            opener = FakeOpener([
+                (200, fixture('eaip-publications-listing-trimmed.html'))])
+            entries = fetch.list_published_dates(
+                cache_root=root, today=datetime.date(2027, 1, 1),
+                opener=opener)
+        self.assertEqual(
+            opener.calls,
+            [(fetch.PUBLICATIONS_URL, fetch.HTTP_TIMEOUT)])
+        self.assertEqual(
+            [(entry['date'], entry['status']) for entry in entries],
+            [('2027-02-18', 'future'),
+             ('2027-01-21', 'future'),
+             ('2026-12-24', 'current')])
+        for entry in entries:
+            self.assertEqual(entry['source_url'], fetch.PUBLICATIONS_URL)
+            self.assertTrue(entry['url_pattern_ok'])
+            self.assertFalse(entry['cached'])
 
     def test_url_pattern_check_reports_non_airac_listed_date(self):
         with TemporaryCache() as root:

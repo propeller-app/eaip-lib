@@ -432,3 +432,9 @@
 - Network discovery: exactly 5 GETs to the allowed host (Publications index 404, htmlAIP 404, portal 200, `/web/guest/aip-products1` 200, current publication index frameset 200); no page listing published effective dates was found on `www.aurora.nats.co.uk` (the AIP Products page points to an off-host `10-year-AIRAC.pdf`, not fetched). Trimmed fixtures saved; default `PUBLICATIONS_URL` currently 404s, so live `--list-dates` fails cleanly rather than inventing dates.
 - Tests/verify: 13 invented/trimmed offline tests written first in `tests/test_fetch_dates.py`; targeted fetch/fetch_cli/fetch_dates 74/74 OK; full suite 668/668 OK (416.871 s). URL pattern check validates menu/ENR/AD-2 URLs for supported AIRAC dates and reports non-AIRAC dates or nonstandard listing links.
 - Issues: no usable eAIP publication-date listing page was found on the allowed host within the 5-GET budget; follow-up needs an agreed listing URL/extra request. Detail in `~/caa-map/trial-new/l19.txt`.
+
+## 2027-01-01 (L19b)
+- Done: `PUBLICATIONS_URL` now points to the NATS AIP listing page (`nats-uk.ead-it.com/cms-nats/opencms/en/Publications/AIP/`); `parse_published_dates` takes dates only from `htmlAIP/Publications/YYYY-MM-DD-AIRAC/` publication links (ignoring the schedule link and explanatory example links, with legacy text parsing only as fallback), and the L19 JSON output format is unchanged.
+- Network/tests: 2 GETs total in phase 1 (listing discovery plus one live `--list-dates`); trimmed fixture saved as `tests/fixtures/eaip-publications-listing-trimmed.html`; tests added first in `tests/test_fetch_dates.py`; full suite 671/671 OK (521.489 s).
+- Live verify: `--list-dates` returned 2027-02-18 future (downloadable), 2027-01-21 future (downloadable) and 2026-12-24 current (cached), all `url_pattern_ok: true`.
+- Issues: none; detail in `~/caa-map/trial-new/l19b.txt`.

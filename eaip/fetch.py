@@ -76,8 +76,8 @@ USER_AGENT = 'eaip-lib/0.0.1 (+https://github.com/propeller-app/eaip-lib)'
 HTTP_TIMEOUT = 60.0
 """Default per-request timeout, in seconds."""
 
-PUBLICATIONS_URL = 'https://www.aurora.nats.co.uk/htmlAIP/Publications/'
-"""Publication index URL on the eAIP host.  Returns HTTP 404 as observed 2026-12-31."""
+PUBLICATIONS_URL = 'https://nats-uk.ead-it.com/cms-nats/opencms/en/Publications/AIP/'
+"""UK eAIP publication listing page linking to published HTML eAIPs."""
 
 MAX_CONSECUTIVE_FAILURES = 5
 """Abort after this many consecutive failed live requests."""
@@ -348,6 +348,9 @@ _MONTHS = {
 _ISO_DATE = re.compile(r'(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)')
 _PRINTED_DATE = re.compile(
     r'(?<!\d)(\d{1,2})\s+([A-Za-z]{3,9})\.?(?:\s+|\s*,\s*)(\d{4})(?!\d)')
+_PUBLICATION_LINK = re.compile(
+    r'htmlAIP/Publications/(\d{4})-(\d{2})-(\d{2})-AIRAC/',
+    re.IGNORECASE)
 
 
 def _valid_date(year: str, month: str, day: str) -> typing.Optional[str]:
@@ -381,8 +384,11 @@ def parse_published_dates(
     Parse effective dates listed in an eAIP publication page.
 
     Only dates present in the listing are returned; no AIRAC arithmetic is
-    used. Dates are read from list/table/option rows and links whose text
-    itself contains a date, in ``YYYY-MM-DD`` or ``DD MON YYYY`` form.
+    used. Publication links such as
+    ``htmlAIP/Publications/2026-12-24-AIRAC/html/index-en-GB.html`` are the
+    primary source, so links to a publication schedule or explanatory example
+    URLs are not treated as published issues. Pages without publication links
+    fall back to dates in list/table/option rows and link text.
 
     :param html: Listing page HTML as text or bytes.
     :param source_url: Listing page URL stored on each entry.
@@ -392,12 +398,12 @@ def parse_published_dates(
     if not html:
         return []
     soup = BeautifulSoup(html, 'html.parser')
-    found = {}
 
-    def add(date_str: str, link_url: typing.Optional[str]) -> None:
-        entry = found.get(date_str)
+    def add(target: dict, date_str: str,
+            link_url: typing.Optional[str]) -> None:
+        entry = target.get(date_str)
         if entry is None:
-            found[date_str] = {
+            target[date_str] = {
                 'date': date_str,
                 'source_url': source_url,
                 'listed_url': link_url,
@@ -405,6 +411,24 @@ def parse_published_dates(
         elif entry['listed_url'] is None and link_url:
             entry['listed_url'] = link_url
 
+    linked = {}
+    for link in soup.find_all('a', href=True):
+        href = link.get('href') or ''
+        match = _PUBLICATION_LINK.search(href)
+        if not match:
+            continue
+        link_text = link.get_text(' ', strip=True).lower()
+        if 'example' in link_text:
+            continue
+        date_str = _valid_date(
+            match.group(1), match.group(2), match.group(3))
+        if date_str:
+            add(linked, date_str, href)
+    if linked:
+        return sorted(
+            linked.values(), key=lambda entry: entry['date'], reverse=True)
+
+    found = {}
     containers = list(soup.find_all(['tr', 'li', 'option', 'dt', 'dd']))
     for tag in soup.find_all(True):
         ident = ' '.join([
@@ -429,7 +453,7 @@ def parse_published_dates(
                 if date_str in href or date_str in link.get_text(' ', strip=True):
                     link_url = href
                     break
-            add(date_str, link_url)
+            add(found, date_str, link_url)
 
     for link in soup.find_all('a', href=True):
         text = link.get_text(' ', strip=True)
@@ -437,7 +461,7 @@ def parse_published_dates(
             continue
         href = link.get('href') or ''
         for date_str in _dates_in_text(text):
-            add(date_str, href)
+            add(found, date_str, href)
 
     return sorted(found.values(), key=lambda entry: entry['date'], reverse=True)
 
